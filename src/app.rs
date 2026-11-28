@@ -1666,6 +1666,7 @@ impl TermWindow {
             app_cursor: screen.modes.app_cursor,
             app_keypad: screen.modes.app_keypad,
             keyboard: screen.keyboard_flags(),
+            modify_other_keys: screen.modes.modify_other_keys,
         }
     }
 

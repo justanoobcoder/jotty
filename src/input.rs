@@ -13,6 +13,8 @@ pub struct KeyModes {
     pub app_keypad: bool,
     /// The kitty keyboard protocol flags; 0 for xterm's encoding.
     pub keyboard: u8,
+    /// xterm's `modifyOtherKeys` level (0, 1 or 2), for xterm's encoding.
+    pub modify_other_keys: u8,
 }
 
 /// Kitty keyboard protocol flags (progressive enhancements).
@@ -72,7 +74,98 @@ pub fn encode(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> {
         }
         _ => key.text,
     };
+    if let Some(other) = OtherKey::new(key, mods)
+        && other.is_modified(modes.modify_other_keys, mods)
+    {
+        let (m, code) = (modifier_param(mods), other.code());
+        return Some(format!("\x1b[27;{m};{code}~").into_bytes());
+    }
     encode_key(key.keysym, text, mods, modes)
+}
+
+/// A key that xterm's `modifyOtherKeys` can send as `CSI 27 ; m ; code ~`:
+/// any but the cursor, editing, function and keypad keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtherKey {
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    /// The character of the key's symbol, so with Shift or Caps Lock
+    /// applied.
+    Char(char),
+}
+
+impl OtherKey {
+    fn new(key: &Key, mods: Modifiers) -> Option<Self> {
+        Some(match key.keysym {
+            Keysym::Return => OtherKey::Enter,
+            Keysym::Tab | Keysym::ISO_Left_Tab => OtherKey::Tab,
+            Keysym::BackSpace => OtherKey::Backspace,
+            Keysym::Escape => OtherKey::Escape,
+            keysym if (Keysym::KP_Space.raw()..=Keysym::KP_Equal.raw()).contains(&keysym.raw()) => {
+                return None;
+            }
+            keysym => {
+                let c = keysym.key_char().filter(|c| !c.is_control())?;
+                // As for control characters, Ctrl+letter on a Cyrillic or
+                // Greek layout stands for the Latin letter on that key.
+                match key.latin.and_then(Keysym::key_char) {
+                    Some(latin) if mods.ctrl && !c.is_ascii() && latin.is_ascii() => {
+                        if mods.shift != mods.caps_lock {
+                            OtherKey::Char(latin.to_ascii_uppercase())
+                        } else {
+                            OtherKey::Char(latin)
+                        }
+                    }
+                    _ => OtherKey::Char(c),
+                }
+            }
+        })
+    }
+
+    /// Whether `modifyOtherKeys` at `level` sends this key with `mods` as
+    /// an escape code, following xterm. Level 1 leaves the combinations
+    /// that already mean something alone: Ctrl+letter, Ctrl+Space and
+    /// Ctrl+digit (control characters), Shift+Tab, Backspace and Alt
+    /// (the Escape prefix). Level 2 only leaves Shift alone, which
+    /// already shows in the character, and Ctrl+Backspace (`^H`).
+    fn is_modified(self, level: u8, mods: Modifiers) -> bool {
+        use OtherKey::*;
+        let (ctrl, shift) = (mods.ctrl, mods.shift);
+        match level {
+            1 if mods.alt || mods.logo => false,
+            1 => match self {
+                Enter => ctrl || shift,
+                Tab => ctrl,
+                Backspace => false,
+                Escape => ctrl && shift,
+                Char('@'..='\x7f') => ctrl && shift,
+                Char(c) if control_byte(c, Keysym::NoSymbol).is_some() => false,
+                Char(_) => ctrl,
+            },
+            2 => {
+                let held = ctrl || mods.alt || mods.logo;
+                match self {
+                    Enter | Escape | Char(' ') => held || shift,
+                    Tab | Char(_) => held,
+                    Backspace => mods.alt || mods.logo || shift,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The character code xterm sends for the key.
+    fn code(self) -> u32 {
+        match self {
+            OtherKey::Enter => 13,
+            OtherKey::Tab => 9,
+            OtherKey::Backspace => 127,
+            OtherKey::Escape => 27,
+            OtherKey::Char(c) => u32::from(c),
+        }
+    }
 }
 
 /// The xterm modifier parameter: 1 + shift + 2·alt + 4·ctrl + 8·super.
@@ -888,6 +981,107 @@ mod tests {
             encode(&key, NONE, KeyModes::default()).unwrap(),
             "\u{441}".as_bytes()
         );
+    }
+
+    /// Encodes a press with `modifyOtherKeys` at `level`.
+    fn other(level: u8, keysym: Keysym, text: Option<&str>, mods: Modifiers) -> String {
+        let key = Key {
+            keysym,
+            base: Some(keysym),
+            latin: None,
+            text,
+            action: KeyAction::Press,
+        };
+        let modes = KeyModes {
+            modify_other_keys: level,
+            ..KeyModes::default()
+        };
+        String::from_utf8(encode(&key, mods, modes).unwrap()).unwrap()
+    }
+
+    const CTRL_ALT: Modifiers = Modifiers { alt: true, ..CTRL };
+
+    #[test]
+    fn modify_other_keys_level_1_keeps_the_usual_combinations() {
+        let enc = |keysym, text, mods| other(1, keysym, text, mods);
+        // Combinations that mean nothing yet.
+        assert_eq!(enc(Keysym::Return, Some("\r"), CTRL), "\x1b[27;5;13~");
+        assert_eq!(enc(Keysym::Return, Some("\r"), SHIFT), "\x1b[27;2;13~");
+        assert_eq!(enc(Keysym::Tab, Some("\t"), CTRL), "\x1b[27;5;9~");
+        assert_eq!(enc(Keysym::ISO_Left_Tab, None, CTRL_SHIFT), "\x1b[27;6;9~");
+        assert_eq!(enc(Keysym::A, Some("\x01"), CTRL_SHIFT), "\x1b[27;6;65~");
+        assert_eq!(enc(Keysym::semicolon, Some(";"), CTRL), "\x1b[27;5;59~");
+        assert_eq!(enc(Keysym::_1, Some("1"), CTRL), "\x1b[27;5;49~");
+        assert_eq!(enc(Keysym::Escape, None, CTRL_SHIFT), "\x1b[27;6;27~");
+        // Combinations that already have a meaning.
+        assert_eq!(enc(Keysym::c, Some("\x03"), CTRL), "\x03");
+        assert_eq!(enc(Keysym::A, Some("A"), SHIFT), "A");
+        assert_eq!(enc(Keysym::space, Some(" "), CTRL), "\0");
+        assert_eq!(enc(Keysym::_2, Some("2"), CTRL), "\0");
+        assert_eq!(enc(Keysym::exclam, Some("!"), SHIFT), "!");
+        assert_eq!(enc(Keysym::ISO_Left_Tab, None, SHIFT), "\x1b[Z");
+        assert_eq!(enc(Keysym::BackSpace, None, CTRL), "\x08");
+        assert_eq!(enc(Keysym::Escape, None, CTRL), "\x1b");
+        assert_eq!(enc(Keysym::x, Some("x"), ALT), "\x1bx");
+        assert_eq!(enc(Keysym::Return, Some("\r"), CTRL_ALT), "\x1b\r");
+        // Cursor, function and keypad keys keep their own encoding.
+        assert_eq!(enc(Keysym::Up, None, CTRL), "\x1b[1;5A");
+        assert_eq!(enc(Keysym::KP_1, Some("1"), CTRL), "1");
+    }
+
+    #[test]
+    fn modify_other_keys_level_2_reports_every_modified_key() {
+        let enc = |keysym, text, mods| other(2, keysym, text, mods);
+        assert_eq!(enc(Keysym::c, Some("\x03"), CTRL), "\x1b[27;5;99~");
+        assert_eq!(enc(Keysym::x, Some("x"), ALT), "\x1b[27;3;120~");
+        assert_eq!(enc(Keysym::space, Some(" "), CTRL), "\x1b[27;5;32~");
+        assert_eq!(enc(Keysym::space, Some(" "), SHIFT), "\x1b[27;2;32~");
+        assert_eq!(enc(Keysym::Escape, None, CTRL), "\x1b[27;5;27~");
+        assert_eq!(enc(Keysym::Return, Some("\r"), CTRL_ALT), "\x1b[27;7;13~");
+        assert_eq!(enc(Keysym::BackSpace, None, ALT), "\x1b[27;3;127~");
+        assert_eq!(enc(Keysym::BackSpace, None, CTRL), "\x08");
+        assert_eq!(enc(Keysym::ISO_Left_Tab, None, SHIFT), "\x1b[Z");
+        // Shift alone shows in the character.
+        assert_eq!(enc(Keysym::A, Some("A"), SHIFT), "A");
+        assert_eq!(enc(Keysym::a, Some("a"), NONE), "a");
+        assert_eq!(enc(Keysym::Return, Some("\r"), NONE), "\r");
+    }
+
+    #[test]
+    fn modify_other_keys_on_a_non_latin_layout_uses_the_latin_letter() {
+        let modes = KeyModes {
+            modify_other_keys: 2,
+            ..KeyModes::default()
+        };
+        let mut key = Key {
+            keysym: Keysym::Cyrillic_es,
+            base: Some(Keysym::Cyrillic_es),
+            latin: Some(Keysym::c),
+            text: Some("\u{441}"),
+            action: KeyAction::Press,
+        };
+        assert_eq!(encode(&key, CTRL, modes).unwrap(), b"\x1b[27;5;99~");
+        key.keysym = Keysym::Cyrillic_ES;
+        assert_eq!(encode(&key, CTRL_SHIFT, modes).unwrap(), b"\x1b[27;6;67~");
+        // Without Ctrl, the letter itself.
+        assert_eq!(encode(&key, ALT, modes).unwrap(), b"\x1b[27;3;1057~");
+    }
+
+    #[test]
+    fn kitty_keyboard_protocol_wins_over_modify_other_keys() {
+        let key = Key {
+            keysym: Keysym::Return,
+            base: Some(Keysym::Return),
+            latin: None,
+            text: Some("\r"),
+            action: KeyAction::Press,
+        };
+        let modes = KeyModes {
+            keyboard: kitty::DISAMBIGUATE,
+            modify_other_keys: 2,
+            ..KeyModes::default()
+        };
+        assert_eq!(encode(&key, CTRL, modes).unwrap(), b"\x1b[13;5u");
     }
 
     #[test]

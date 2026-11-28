@@ -1851,6 +1851,32 @@ fn reports_pixel_sizes() {
 }
 
 #[test]
+fn modify_other_keys_is_set_queried_and_reset() {
+    let mut t = term(10, 2);
+    let level = |t: &Terminal| t.screen().modes.modify_other_keys;
+    t.feed(b"\x1b[?4m");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[>4;0m");
+    t.feed(b"\x1b[>4;2m");
+    assert_eq!(level(&t), 2);
+    t.feed(b"\x1b[?4m");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[>4;2m");
+    // Other resources and unknown levels leave it alone.
+    t.feed(b"\x1b[>1;2m\x1b[>4;7m");
+    assert_eq!(level(&t), 2);
+    t.feed(b"\x1b[>4m");
+    assert_eq!(level(&t), 0);
+    t.feed(b"\x1b[>4;1m\x1b[>m");
+    assert_eq!(level(&t), 0);
+    t.feed(b"\x1b[>4;1m\x1b[>4n");
+    assert_eq!(level(&t), 0);
+    t.feed(b"\x1b[>4;1m\x1bc");
+    assert_eq!(level(&t), 0);
+    // The SGR that `CSI > … m` resembles isn't applied.
+    t.feed(b"\x1b[>4;1m");
+    assert_eq!(cell(&t, 0, 0).flags, Cell::default().flags);
+}
+
+#[test]
 fn keyboard_flags_push_pop_and_set() {
     let mut t = term(10, 2);
     t.feed(b"\x1b[?u");
