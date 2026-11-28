@@ -2423,9 +2423,8 @@ impl TermWindow {
         let args = editor::open_at(&command[0], path, position);
         command.extend(args);
         log::info!(
-            "opening {} at line {} in {:?}",
+            "opening {} at {position:?} in {:?}",
             path.display(),
-            position.line,
             command[0]
         );
         shared.requests.push(Request::NewWindow(Spawn {

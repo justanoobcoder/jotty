@@ -256,8 +256,13 @@ pub fn split_line(text: &str) -> Option<(&str, Position)> {
         && let Some(line) = number(line)
         && !path.is_empty()
     {
-        let column = Some(last);
-        return Some((path, Position { line, column }));
+        return Some((
+            path,
+            Position {
+                line,
+                column: Some(last),
+            },
+        ));
     }
     let position = Position {
         line: last,

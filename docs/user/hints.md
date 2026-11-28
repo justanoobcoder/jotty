@@ -23,7 +23,7 @@ at that line and column, in a new window. The editor gets them in the form
 it takes: `file:12:5` for Helix, Zed and Sublime Text, `-g file:12:5` for
 VS Code (and VSCodium, Cursor), `+12:5` for Emacs, Kakoune and micro,
 `+12,5` for nano, a jump to the column for Vim and Neovim, and `+12` before
-the file for any other editor. Labels are typed by the
+the file for any other editor (`vi` included). Labels are typed by the
 key's letter in a Latin layout, whatever layout is active.
 
 ## Labels
