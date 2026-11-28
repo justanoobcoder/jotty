@@ -92,8 +92,13 @@ nothing surprises you.
 - In grapheme cluster mode (2027), a cluster that becomes two cells wide
   in the last column stays one cell wide when autowrap is off. VS15 only
   narrows a wide character it directly follows.
-- Not implemented: `modifyOtherKeys` and DECCOLM. Unhandled sequences are ignored (logged at
+- Not implemented: DECCOLM. Unhandled sequences are ignored (logged at
   `debug` level).
+- `modifyOtherKeys` supports levels 1 and 2, in xterm's `CSI 27 ; m ; key ~`
+  form only (not `formatOtherKeys`' `CSI key ; m u`), and only for keys
+  other than the cursor, editing, function and keypad keys. Unlike xterm,
+  level 2 sends Shift with a character key alone as the character it
+  types, and Super counts as a modifier.
 - **Kitty graphics**: animation frames (`a=f`, `a=a`, `a=c`) and relative
   placements (`P`, `Q`) are not supported. Images are kept up to 320 MiB,
   1024 images and 4096 placements per screen; past that the oldest are
@@ -164,7 +169,7 @@ nothing surprises you.
   stays in `$XDG_RUNTIME_DIR` until logout.
 - Ctrl combined with Enter, Tab or Backspace can't be told apart from the
   plain key in some cases, as in classic xterm, unless the program turns on
-  the kitty keyboard protocol.
+  the kitty keyboard protocol or `modifyOtherKeys`.
 - The kitty keyboard protocol reports no *base layout key* (the key's
   meaning on a US layout) among the alternate keys, only the shifted key.
 
