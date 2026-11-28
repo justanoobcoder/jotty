@@ -191,8 +191,10 @@ nothing surprises you.
 - `delete_surrounding_text` is carried out by sending Backspace and Delete
   keys. That works with line editors (readline, zle, fish, vim insert mode)
   but not with programs that give those keys another meaning.
-- The text selection isn't reported as the IME anchor; the anchor always
-  equals the cursor.
+- The selection isn't reported to the input method: the anchor always
+  equals the cursor. A selection on the screen isn't part of the text
+  being typed, and typing doesn't replace it, so an input method that
+  took it for one would delete the wrong text.
 - The preedit is clipped at the end of the line rather than wrapped.
 - **Password prompts are only seen in jotty's own pty.** Inside a
   multiplexer (zellij, tmux) jotty's pty is the multiplexer's, which is
