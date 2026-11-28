@@ -3,6 +3,10 @@ CHANGELOG
 
 ## Unreleased
 
+### Performance
+
+- Hints and marking files with a sweep no longer freeze every window while they check names on a slow network drive
+
 ### Features
 
 - Programs such as Vim can tell Ctrl+Enter, Shift+Enter, Ctrl+Tab and similar keys apart from the plain key, with xterm's `modifyOtherKeys`
