@@ -165,9 +165,10 @@ nothing surprises you.
 - Ctrl combined with Enter, Tab or Backspace can't be told apart from the
   plain key in some cases, as in classic xterm, unless the program turns on
   the kitty keyboard protocol.
-- The kitty keyboard protocol reports a *base layout key* (the key's
-  meaning on a US layout) only for the letter keys of a non-Latin layout:
-  the Latin letter another configured layout has on that key. Keys of a
+- The kitty keyboard protocol's *base layout key* is meant to be the key's
+  meaning on a US layout. jotty reports one only for the letter keys of a
+  non-Latin layout: the Latin letter that the first configured layout with
+  one has on that key, which is the AZERTY letter with `fr,ru`. Keys of a
   Latin layout (AZERTY, Dvorak) and punctuation keys report none.
 
 ## Input method (text-input-v3)
