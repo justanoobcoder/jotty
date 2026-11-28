@@ -2612,12 +2612,24 @@ impl TermWindow {
         let (sender, receiver) = channel::channel();
         let id = self.id;
         // The source goes away by itself once the thread drops the sender.
+        // If the thread dies without answers (a panic), the request goes
+        // on without them rather than leaving the window busy forever.
+        let mut answered = false;
         let inserted = self
             .loop_handle
             .insert_source(receiver, move |event, _, app| {
-                if let channel::Event::Msg(lookups) = event
-                    && let Some((shared, window)) = app.split(id)
-                {
+                let lookups = match event {
+                    channel::Event::Msg(lookups) => {
+                        answered = true;
+                        lookups
+                    }
+                    channel::Event::Closed if !answered => {
+                        log::warn!("the file system lookups stopped without a result");
+                        HashMap::new()
+                    }
+                    channel::Event::Closed => return,
+                };
+                if let Some((shared, window)) = app.split(id) {
                     window.fs_looked_up(shared, job, lookups);
                 }
             });
