@@ -253,14 +253,13 @@ nothing surprises you.
   window is resized or the alternate screen switches. Ctrl+right dragging
   over `ls -l` output may also mark files that other columns (a user name,
   a month) happen to name. At most 1000 files are marked.
-- Sweeping over files to mark them (up to 10000 names tried) and bringing
-  hints up check the names on the file system on another thread, so a
-  slow network mount only delays them. Names that output prints meanwhile
-  aren't labeled or marked; while a check hangs (a dead mount), hints and
-  sweeps wait for it. Marking or opening one file,
-  hovering a link with Ctrl and dragging the marked files still check
-  them from the event loop; on a slow network mount, every window waits
-  meanwhile.
+- Hints, marking and dragging files (a sweep tries up to 10000 names) and
+  hovering a link with Ctrl check the names on the file system on another
+  thread, so a slow network mount only delays them. Names that output
+  prints meanwhile aren't labeled or marked. A drag starts once its files
+  are checked, if the button is still held; until a hovered file is
+  checked, it isn't underlined. While a check hangs (a dead mount), the
+  others wait for it, and Ctrl+hover finds no new file links.
 - Relative file paths are resolved in the directory the foreground program
   is in now, not where the path was printed. After a `cd`, or over SSH,
   older output may point to the wrong place (or nowhere, and then isn't a
