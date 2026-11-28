@@ -690,18 +690,28 @@ pub fn encode_mouse(
     if encoding == MouseEncoding::Urxvt {
         return Some(format!("\x1b[{};{x};{y}M", 32 + u32::from(code)).into_bytes());
     }
-    // Each value is one byte offset by 32, so positions stop at 223.
-    if x > 223 || y > 223 {
+    // Each value is offset by 32: one byte, so positions stop at 223, or a
+    // UTF-8 character of at most two bytes, so they stop at 2015 (xterm's
+    // limits).
+    let limit = if encoding == MouseEncoding::Utf8 {
+        2015
+    } else {
+        223
+    };
+    if x > limit || y > limit {
         return None;
     }
-    Some(vec![
-        0x1b,
-        b'[',
-        b'M',
-        32 + code,
-        32 + x as u8,
-        32 + y as u8,
-    ])
+    let mut bytes = b"\x1b[M".to_vec();
+    for value in [usize::from(code), x, y] {
+        let value = 32 + value as u32;
+        if encoding == MouseEncoding::Utf8 {
+            let c = char::from_u32(value).expect("values up to 2047 are characters");
+            bytes.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+        } else {
+            bytes.push(value as u8);
+        }
+    }
+    Some(bytes)
 }
 
 #[cfg(test)]
@@ -1254,7 +1264,7 @@ mod tests {
     }
 
     use MouseAction::{Motion, Press, Release};
-    use MouseButton::{Left, Right, WheelDown, WheelUp};
+    use MouseButton::{Left, Right, WheelDown, WheelRight, WheelUp};
 
     #[test]
     fn sgr_mouse_encoding() {
@@ -1297,6 +1307,36 @@ mod tests {
         );
         // Positions past 223 can't be encoded.
         assert_eq!(enc(mouse(Press(Left), 223, 0, NONE)), None);
+    }
+
+    #[test]
+    fn utf8_mouse_encoding() {
+        let enc = |e| encode_mouse(e, MouseMode::Normal, MouseEncoding::Utf8);
+        // Below 95, as legacy.
+        assert_eq!(enc(mouse(Press(Left), 0, 0, NONE)).unwrap(), b"\x1b[M !!");
+        // Past it, two-byte characters: 32 + 300 = U+014C, 32 + 96 = U+0080.
+        assert_eq!(
+            enc(mouse(Press(Left), 299, 95, NONE)).unwrap(),
+            "\x1b[M \u{14c}\u{80}".as_bytes()
+        );
+        // The button is a character too, but the largest, a wheel with
+        // every modifier (32 + 67 + 28), still takes one byte.
+        let all = Modifiers {
+            shift: true,
+            alt: true,
+            ctrl: true,
+            ..NONE
+        };
+        assert_eq!(
+            enc(mouse(Press(WheelRight), 0, 0, all)).unwrap(),
+            b"\x1b[M\x7f!!"
+        );
+        // Positions stop at 2015.
+        assert_eq!(
+            enc(mouse(Press(Left), 2014, 0, NONE)).unwrap(),
+            "\x1b[M \u{7ff}!".as_bytes()
+        );
+        assert_eq!(enc(mouse(Press(Left), 2015, 0, NONE)), None);
     }
 
     #[test]

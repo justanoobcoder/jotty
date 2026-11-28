@@ -1569,6 +1569,13 @@ fn mouse_modes() {
     );
     t.feed(b"\x1b[?1015l");
     assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
+    t.feed(b"\x1b[?1005h\x1b[?1005$p");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Utf8);
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[?1005;1$y");
+    t.feed(b"\x1b[?1006h\x1b[?1005l");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Sgr);
+    t.feed(b"\x1b[?1005h\x1b[?1005l");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
     t.feed(b"\x1b[?9h");
     assert_eq!(t.screen().modes.mouse, MouseMode::X10);
     // A full reset turns reporting off.
