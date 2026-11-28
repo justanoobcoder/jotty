@@ -57,8 +57,8 @@ symbol stands for (Shift applied, so Ctrl+Shift+A is 65) or 13, 9, 127, 27.
 Level 1 leaves alone what already means something: Ctrl+letter, Ctrl with
 Space or a digit that makes a control character, Shift+Tab, Backspace, and
 Alt or Super combinations, which keep the Escape prefix. Level 2 encodes
-everything with Ctrl, Alt or Super, plus Shift+Enter, Shift+Space and
-Shift+Escape; Ctrl+Backspace stays `^H`. On a Cyrillic or Greek layout,
+everything with Ctrl, Alt or Super, plus Shift+Enter, Shift+Space,
+Shift+Escape and Shift+Backspace; Ctrl+Backspace stays `^H`. On a Cyrillic or Greek layout,
 Ctrl+letter uses the Latin letter on the key, as for control characters.
 
 Pointer events go through the same split. When the program has enabled
