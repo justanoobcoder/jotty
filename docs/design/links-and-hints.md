@@ -45,7 +45,12 @@ window. Both run twice. The first run answers each name from
 `TermWindow::fs_lookups` and gathers the ones it lacks; a thread looks
 those up (`look_up_paths`) and sends the answers back over a channel.
 The second run (`Lookup::Final`) has them, and takes a name it still
-lacks, from output that came meanwhile, as missing. A newer request
-replaces the job the window waits for, so a stale answer is dropped.
-Single checks (Ctrl+hover, a click, opening a target, dragging the marks)
-stay on the event loop.
+lacks as missing: one from output that came meanwhile, or one a sweep
+reaches only because a name that now resolves took fewer of its 10000
+tries. A window runs one lookup thread at most, as one stuck on a dead
+mount never returns: a newer request replaces the one waiting and starts
+again with the running job's answers. A sweep waiting for answers follows
+its text as output scrolls, and is dropped when its text is gone or the
+grid changes; hints that come back while search, vi mode or other hints
+are up are dropped too. Single checks (Ctrl+hover, a click, opening a
+target, dragging the marks) stay on the event loop.

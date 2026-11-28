@@ -449,9 +449,13 @@ pub struct TermWindow {
     /// What the file system said of the paths hints or file marks asked
     /// about, looked up off the event loop (see [`TermWindow::look_up`]).
     fs_lookups: HashMap<PathBuf, Option<FileKind>>,
-    /// The lookup job hints or file marks wait for, and which.
+    /// The request waiting for file system lookups, and the job that
+    /// answers it; the job of an older request may be running instead.
     fs_wait: Option<(u64, FsWait)>,
     fs_jobs: u64,
+    /// Whether a lookup thread is running. There is one at most, as one
+    /// stuck on a dead mount never returns.
+    fs_busy: bool,
     /// The number of the last image decoding job.
     decode_jobs: u64,
     /// The loop source writing what the pty couldn't take yet, if any.
@@ -881,6 +885,7 @@ impl TermWindow {
             fs_lookups: HashMap::new(),
             fs_wait: None,
             fs_jobs: 0,
+            fs_busy: false,
             decode_jobs: 0,
             pty_writer: None,
             size,
@@ -1022,6 +1027,7 @@ impl TermWindow {
             self.hints = None;
             self.shift_mark = None;
             self.file_marks.clear();
+            self.cancel_fs_wait();
         }
         self.vi_refresh();
         self.request_redraw();
@@ -1480,6 +1486,18 @@ impl TermWindow {
                     self.shift_mark = None;
                 }
             }
+            // A sweep waiting for lookups follows its text too.
+            let mut sweep_gone = false;
+            if let Some((_, FsWait::Marks { start, end })) = &mut self.fs_wait {
+                start.line -= delta;
+                end.line -= delta;
+                sweep_gone = !same_buffer
+                    || screen.row_at(start.line).is_none()
+                    || screen.row_at(end.line).is_none();
+            }
+            if sweep_gone {
+                self.fs_wait = None;
+            }
             // The start of a Ctrl+right sweep follows its text, as the
             // selection showing the sweep does.
             if let Some(sweep) = &mut self.mark_sweep {
@@ -1896,10 +1914,7 @@ impl TermWindow {
     /// [`TermWindow::hints_key`] to pick one; a notice says when there is
     /// none. The names on the screen are checked on the file system off
     /// the event loop first, so the labels come up once that is done.
-    fn start_hints(&mut self, shared: &Shared, lookup: Lookup) {
-        if lookup == Lookup::Gather {
-            self.fs_lookups.clear();
-        }
+    fn start_hints(&mut self, shared: &mut Shared, lookup: Lookup) {
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
         let check = |text: &str| -> Option<(PathBuf, FileKind)> {
@@ -2565,13 +2580,26 @@ impl TermWindow {
     /// Looks `paths` up on the file system off the event loop, as a slow
     /// network mount would stall every window, then goes on with `wait`
     /// (see [`TermWindow::fs_looked_up`]). A newer request replaces it.
-    fn look_up(&mut self, shared: &Shared, paths: HashSet<PathBuf>, wait: FsWait) {
+    /// While an older lookup runs, `wait` waits for it and then starts
+    /// again with its answers.
+    fn look_up(&mut self, shared: &mut Shared, paths: HashSet<PathBuf>, wait: FsWait) {
         self.fs_jobs += 1;
         let job = self.fs_jobs;
         self.fs_wait = Some((job, wait));
-        if let Err(paths) = self.look_up_elsewhere(job, paths) {
-            self.fs_looked_up(shared, job, look_up_paths(paths));
+        if self.fs_busy {
+            self.show_notice("Still checking files".into());
+            return;
         }
+        match self.look_up_elsewhere(job, paths) {
+            Ok(()) => self.fs_busy = true,
+            Err(paths) => self.fs_looked_up(shared, job, look_up_paths(paths)),
+        }
+    }
+
+    /// Drops the request waiting for file system lookups, whose text is
+    /// gone; a running lookup still finishes.
+    fn cancel_fs_wait(&mut self) {
+        self.fs_wait = None;
     }
 
     /// Starts lookup job `job` on another thread, or gives `paths` back
@@ -2620,19 +2648,30 @@ impl TermWindow {
     /// takes paths it still lacks as missing.
     fn fs_looked_up(
         &mut self,
-        shared: &Shared,
+        shared: &mut Shared,
         job: u64,
         lookups: HashMap<PathBuf, Option<FileKind>>,
     ) {
-        // A stale job, replaced by a newer request.
-        let Some((_, wait)) = self.fs_wait.take_if(|(waiting, _)| *waiting == job) else {
+        self.fs_busy = false;
+        self.fs_lookups.extend(lookups);
+        let Some((waiting, wait)) = self.fs_wait.take() else {
+            self.fs_lookups.clear();
             return;
         };
-        self.fs_lookups.extend(lookups);
+        // A newer request than the job's starts again, with its answers.
+        let lookup = if waiting == job {
+            Lookup::Final
+        } else {
+            Lookup::Gather
+        };
         match wait {
-            FsWait::Hints => self.start_hints(shared, Lookup::Final),
+            // Not over another mode the user went to meanwhile.
+            FsWait::Hints if self.search.is_some() || self.vi.is_some() || self.hints.is_some() => {
+                self.fs_lookups.clear();
+            }
+            FsWait::Hints => self.start_hints(shared, lookup),
             FsWait::Marks { start, end } => {
-                self.mark_files(shared, start, end, Lookup::Final);
+                self.mark_files(shared, start, end, lookup);
                 self.request_redraw();
             }
         }
@@ -2640,7 +2679,7 @@ impl TermWindow {
 
     /// Marks the file or directory at `start` (or unmarks it), or, when the
     /// pointer moved to `end`, every one named in between.
-    fn mark_files(&mut self, shared: &Shared, start: Point, end: Point, lookup: Lookup) {
+    fn mark_files(&mut self, shared: &mut Shared, start: Point, end: Point, lookup: Lookup) {
         if start == end {
             // A mark is unmarked even when its file is gone.
             if self.file_marks.remove_at(start) {
@@ -2657,9 +2696,6 @@ impl TermWindow {
         }
         // A sweep may name thousands of files: they are looked up off the
         // event loop first.
-        if lookup == Lookup::Gather {
-            self.fs_lookups.clear();
-        }
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
         let found = links::paths_in(
