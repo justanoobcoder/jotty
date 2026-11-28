@@ -397,6 +397,20 @@ pub enum MouseMode {
     AnyMotion,
 }
 
+/// How pointer events are encoded for the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseEncoding {
+    /// `CSI M` and three bytes; positions stop at 223.
+    #[default]
+    Legacy,
+    /// `?1006`: `CSI < b ; x ; y M`, `m` for a release.
+    Sgr,
+    /// `?1015` (urxvt): `CSI b ; x ; y M` in decimal, offset as in legacy.
+    Urxvt,
+    /// `?1016`: as SGR, with the position in pixels.
+    SgrPixels,
+}
+
 /// The modes a program sets with SM and DECSET.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Modes {
@@ -406,8 +420,8 @@ pub struct Modes {
     pub focus_events: bool,
     pub show_cursor: bool,
     pub mouse: MouseMode,
-    /// `?1006`: report pointer events in the SGR encoding.
-    pub mouse_sgr: bool,
+    /// `?1006`, `?1015` or `?1016`: the encoding of pointer events.
+    pub mouse_encoding: MouseEncoding,
     /// `?2026`: the program is in the middle of an update; hold drawing
     /// until it ends.
     pub synchronized: bool,
@@ -433,7 +447,7 @@ impl Default for Modes {
             bracketed_paste: false,
             focus_events: false,
             mouse: MouseMode::Off,
-            mouse_sgr: false,
+            mouse_encoding: MouseEncoding::Legacy,
             synchronized: false,
             reverse_video: false,
             modify_other_keys: 0,
@@ -2511,7 +2525,20 @@ impl Screen {
                     self.modes.mouse = MouseMode::Off;
                 }
             }
-            1006 => self.modes.mouse_sgr = on,
+            1006 | 1015 | 1016 => {
+                let encoding = match mode {
+                    1006 => MouseEncoding::Sgr,
+                    1015 => MouseEncoding::Urxvt,
+                    _ => MouseEncoding::SgrPixels,
+                };
+                // As in xterm, the encodings exclude each other, and only
+                // resetting the one in effect does anything.
+                if on {
+                    self.modes.mouse_encoding = encoding;
+                } else if self.modes.mouse_encoding == encoding {
+                    self.modes.mouse_encoding = MouseEncoding::Legacy;
+                }
+            }
             1004 => self.modes.focus_events = on,
             2004 => self.modes.bracketed_paste = on,
             2026 => {
@@ -2541,7 +2568,9 @@ impl Screen {
             1002 => m.mouse == MouseMode::ButtonMotion,
             1003 => m.mouse == MouseMode::AnyMotion,
             1004 => m.focus_events,
-            1006 => m.mouse_sgr,
+            1006 => m.mouse_encoding == MouseEncoding::Sgr,
+            1015 => m.mouse_encoding == MouseEncoding::Urxvt,
+            1016 => m.mouse_encoding == MouseEncoding::SgrPixels,
             2004 => m.bracketed_paste,
             2026 => m.synchronized,
             2027 => m.grapheme_clusters,

@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     Cell, ClipboardWrite, Color, CursorShape, CursorStyle, DefaultColors, Extra, Fed,
-    FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseMode,
-    Notification, Row, Terminal, Underline, alone_width, never_joins,
+    FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseEncoding,
+    MouseMode, Notification, Row, Terminal, Underline, alone_width, never_joins,
 };
 use crate::color::Rgb;
 use crate::search::Direction;
@@ -1550,13 +1550,25 @@ fn mouse_modes() {
     assert_eq!(t.screen().modes.mouse, MouseMode::Off);
     t.feed(b"\x1b[?1000h\x1b[?1006h");
     assert_eq!(t.screen().modes.mouse, MouseMode::Normal);
-    assert!(t.screen().modes.mouse_sgr);
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Sgr);
     // The last mode set wins; resetting another mode leaves it alone.
     t.feed(b"\x1b[?1003h\x1b[?1002l");
     assert_eq!(t.screen().modes.mouse, MouseMode::AnyMotion);
     t.feed(b"\x1b[?1003l\x1b[?1006l");
     assert_eq!(t.screen().modes.mouse, MouseMode::Off);
-    assert!(!t.screen().modes.mouse_sgr);
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
+    // The encodings exclude each other; resetting another one does nothing.
+    t.feed(b"\x1b[?1006h\x1b[?1016h\x1b[?1006l");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::SgrPixels);
+    t.feed(b"\x1b[?1015h");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Urxvt);
+    t.feed(b"\x1b[?1016$p\x1b[?1015$p");
+    assert_eq!(
+        t.screen_mut().take_responses(),
+        b"\x1b[?1016;2$y\x1b[?1015;1$y"
+    );
+    t.feed(b"\x1b[?1015l");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
     t.feed(b"\x1b[?9h");
     assert_eq!(t.screen().modes.mouse, MouseMode::X10);
     // A full reset turns reporting off.

@@ -4,7 +4,7 @@
 
 use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
 
-use crate::terminal::MouseMode;
+use crate::terminal::{MouseEncoding, MouseMode};
 
 /// Terminal modes that change how keys are encoded.
 #[derive(Debug, Clone, Copy, Default)]
@@ -633,7 +633,8 @@ pub enum MouseAction {
 }
 
 /// A pointer event on the cell at `col`, `row` (0-based, screen
-/// coordinates).
+/// coordinates), or at that pixel of the text area for
+/// [`MouseEncoding::SgrPixels`].
 #[derive(Debug, Clone, Copy)]
 pub struct MouseEvent {
     pub action: MouseAction,
@@ -645,7 +646,11 @@ pub struct MouseEvent {
 /// Encodes a pointer event for a program that enabled mouse reporting, or
 /// returns `None` if `mode` doesn't report this kind of event.
 #[must_use]
-pub fn encode_mouse(event: MouseEvent, mode: MouseMode, sgr: bool) -> Option<Vec<u8>> {
+pub fn encode_mouse(
+    event: MouseEvent,
+    mode: MouseMode,
+    encoding: MouseEncoding,
+) -> Option<Vec<u8>> {
     use MouseAction::*;
     let reported = match (mode, event.action) {
         (MouseMode::Off, _) => false,
@@ -659,6 +664,7 @@ pub fn encode_mouse(event: MouseEvent, mode: MouseMode, sgr: bool) -> Option<Vec
         return None;
     }
 
+    let sgr = matches!(encoding, MouseEncoding::Sgr | MouseEncoding::SgrPixels);
     let mut code = match event.action {
         Press(button) => button.code(),
         // The legacy encoding can't tell which button was released.
@@ -680,6 +686,9 @@ pub fn encode_mouse(event: MouseEvent, mode: MouseMode, sgr: bool) -> Option<Vec
             'M'
         };
         return Some(format!("\x1b[<{code};{x};{y}{end}").into_bytes());
+    }
+    if encoding == MouseEncoding::Urxvt {
+        return Some(format!("\x1b[{};{x};{y}M", 32 + u32::from(code)).into_bytes());
     }
     // Each value is one byte offset by 32, so positions stop at 223.
     if x > 223 || y > 223 {
@@ -1249,7 +1258,7 @@ mod tests {
 
     #[test]
     fn sgr_mouse_encoding() {
-        let enc = |e| encode_mouse(e, MouseMode::Normal, /* sgr= */ true);
+        let enc = |e| encode_mouse(e, MouseMode::Normal, MouseEncoding::Sgr);
         assert_eq!(
             enc(mouse(Press(Left), 0, 0, NONE)).unwrap(),
             b"\x1b[<0;1;1M"
@@ -1279,7 +1288,7 @@ mod tests {
 
     #[test]
     fn legacy_mouse_encoding() {
-        let enc = |e| encode_mouse(e, MouseMode::Normal, /* sgr= */ false);
+        let enc = |e| encode_mouse(e, MouseMode::Normal, MouseEncoding::Legacy);
         assert_eq!(enc(mouse(Press(Left), 0, 0, NONE)).unwrap(), b"\x1b[M !!");
         // Releases don't say which button.
         assert_eq!(
@@ -1288,6 +1297,37 @@ mod tests {
         );
         // Positions past 223 can't be encoded.
         assert_eq!(enc(mouse(Press(Left), 223, 0, NONE)), None);
+    }
+
+    #[test]
+    fn urxvt_mouse_encoding() {
+        let enc = |e| encode_mouse(e, MouseMode::Normal, MouseEncoding::Urxvt);
+        assert_eq!(
+            enc(mouse(Press(Left), 0, 0, NONE)).unwrap(),
+            b"\x1b[32;1;1M"
+        );
+        // Releases don't say which button; positions have no limit.
+        assert_eq!(
+            enc(mouse(Release(Right), 299, 99, CTRL)).unwrap(),
+            b"\x1b[51;300;100M"
+        );
+        assert_eq!(
+            enc(mouse(Press(WheelUp), 1, 1, NONE)).unwrap(),
+            b"\x1b[96;2;2M"
+        );
+    }
+
+    #[test]
+    fn sgr_pixels_mouse_encoding_is_sgr_with_pixel_positions() {
+        let enc = |e| encode_mouse(e, MouseMode::Normal, MouseEncoding::SgrPixels);
+        assert_eq!(
+            enc(mouse(Press(Left), 1234, 567, NONE)).unwrap(),
+            b"\x1b[<0;1235;568M"
+        );
+        assert_eq!(
+            enc(mouse(Release(Left), 0, 0, NONE)).unwrap(),
+            b"\x1b[<0;1;1m"
+        );
     }
 
     #[test]
@@ -1300,7 +1340,7 @@ mod tests {
         ];
         let reported = |mode| {
             all.iter()
-                .map(|&e| encode_mouse(e, mode, /* sgr= */ true).is_some())
+                .map(|&e| encode_mouse(e, mode, MouseEncoding::Sgr).is_some())
                 .collect::<Vec<_>>()
         };
         assert_eq!(reported(MouseMode::Off), [false, false, false, false]);
@@ -1311,7 +1351,7 @@ mod tests {
         // Wheel "releases" are never reported.
         let wheel = mouse(Release(WheelUp), 0, 0, NONE);
         assert_eq!(
-            encode_mouse(wheel, MouseMode::AnyMotion, /* sgr= */ true),
+            encode_mouse(wheel, MouseMode::AnyMotion, MouseEncoding::Sgr),
             None
         );
     }
@@ -1320,12 +1360,12 @@ mod tests {
     fn motion_codes() {
         let drag = mouse(Motion(Some(Left)), 3, 4, NONE);
         assert_eq!(
-            encode_mouse(drag, MouseMode::ButtonMotion, /* sgr= */ true).unwrap(),
+            encode_mouse(drag, MouseMode::ButtonMotion, MouseEncoding::Sgr).unwrap(),
             b"\x1b[<32;4;5M"
         );
         let hover = mouse(Motion(None), 3, 4, SHIFT);
         assert_eq!(
-            encode_mouse(hover, MouseMode::AnyMotion, /* sgr= */ true).unwrap(),
+            encode_mouse(hover, MouseMode::AnyMotion, MouseEncoding::Sgr).unwrap(),
             b"\x1b[<39;4;5M"
         );
     }
@@ -1334,7 +1374,7 @@ mod tests {
     fn x10_ignores_modifiers() {
         let press = mouse(Press(Left), 0, 0, CTRL);
         assert_eq!(
-            encode_mouse(press, MouseMode::X10, /* sgr= */ true).unwrap(),
+            encode_mouse(press, MouseMode::X10, MouseEncoding::Sgr).unwrap(),
             b"\x1b[<0;1;1M"
         );
     }
