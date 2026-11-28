@@ -111,17 +111,18 @@ nothing surprises you.
 - **Sixel graphics**: images are at most 4096 pixels per side (the rest is
   cut off) and are drawn at their pixel size, whatever the font size. The
   pixel aspect ratio is taken as 1:1. Color registers are private to each
-  image. Sixel display mode (DECSDM, mode 80) and the cursor-right-of-image
-  mode (8452) are not supported, nor is changing the number of color
-  registers or the image size with XTSMGRAPHICS. Cells a sixel image covers
-  are cut out of it at the cell size it was placed with; after a font size
-  change the cut is off. An image may allocate and paint 16384 pixels per
-  byte it is sent in (a real image needs at most about 7000); what it draws
-  past that is dropped, so a few bytes can't cost a full canvas. Still,
-  heavily repeated sixels make a few megabytes of output slow to decode.
-  An image cut short by CAN or SUB is shown as far as it got, where xterm
-  drops it. Cutting images into pieces counts toward the 4096 placements,
-  past which the oldest pieces go.
+  image. Changing the number of color registers or the image size with
+  XTSMGRAPHICS isn't supported. In sixel display mode (DECSDM, mode 80),
+  images go at the top left and are cut at the bottom of the screen, as in
+  xterm. Cells a sixel image covers are cut out of it at the cell size it
+  was placed with; after a font size change the cut is off. An image may
+  allocate and paint 16384 pixels per byte it is sent in (a real image
+  needs at most about 7000); what it draws past that is dropped, so a few
+  bytes can't cost a full canvas. Still, heavily repeated sixels make a
+  few megabytes of output slow to decode. An image cut short by CAN or SUB
+  is shown as far as it got, where xterm drops it. Cutting images into
+  pieces counts toward the 4096 placements, past which the oldest pieces
+  go.
 - **OSC 52** only writes the clipboard: queries (`?`) are never answered.
   An empty payload clears it, but one that isn't valid base64 is ignored,
   where xterm clears. A payload over 16 MiB of base64 is dropped. Only the

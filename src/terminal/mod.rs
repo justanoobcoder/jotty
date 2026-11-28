@@ -433,6 +433,11 @@ pub struct Modes {
     /// `?2027`: a grapheme cluster takes the cells of one character, one
     /// or two, rather than those of each of its characters.
     grapheme_clusters: bool,
+    /// `?80` (DECSDM): sixel images go at the top left of the screen,
+    /// without scrolling or moving the cursor.
+    sixel_display: bool,
+    /// `?8452`: the cursor goes right of a sixel image, not below it.
+    sixel_cursor_right: bool,
     autowrap: bool,
     origin: bool,
     insert: bool,
@@ -452,6 +457,8 @@ impl Default for Modes {
             reverse_video: false,
             modify_other_keys: 0,
             grapheme_clusters: false,
+            sixel_display: false,
+            sixel_cursor_right: false,
             show_cursor: true,
             autowrap: true,
             origin: false,
@@ -1667,11 +1674,37 @@ impl Screen {
     }
 
     /// Shows a finished sixel image at the cursor and moves the cursor to
-    /// its last row, in the column it started at, as xterm and foot do.
-    fn place_sixel(&mut self, image: sixel::Image) {
-        let ctx = self.graphics_context();
-        let (_, rows) = self.graphics_mut().place_sixel(image, &ctx);
-        self.move_past_image(self.cursor.row + rows as usize - 1, ctx.cursor.1);
+    /// its last row, in the column it started at, as xterm and foot do, or
+    /// right of it (`?8452`). In sixel display mode (`?80`), the image goes
+    /// at the top left instead, cut at the bottom of the screen, and the
+    /// cursor stays.
+    fn place_sixel(&mut self, mut image: sixel::Image) {
+        let mut ctx = self.graphics_context();
+        if self.modes.sixel_display {
+            ctx.cursor = (ctx.top, 0);
+            let max_height = self.rows as u32 * self.cell_size.1;
+            if image.height > max_height {
+                image.height = max_height;
+                image
+                    .pixels
+                    .truncate((image.width * max_height * 4) as usize);
+                image.pixels.shrink_to_fit();
+            }
+            self.graphics_mut().place_sixel(image, &ctx);
+            self.dirty = true;
+            return;
+        }
+        let (cols, rows) = self.graphics_mut().place_sixel(image, &ctx);
+        let mut row = self.cursor.row + rows as usize - 1;
+        let mut col = ctx.cursor.1;
+        if self.modes.sixel_cursor_right {
+            col += cols as usize;
+            if col >= self.cols {
+                col = 0;
+                row += 1;
+            }
+        }
+        self.move_past_image(row, col);
         self.dirty = true;
     }
 
@@ -2548,6 +2581,8 @@ impl Screen {
                 self.modes.synchronized = on;
             }
             2027 => self.modes.grapheme_clusters = on,
+            80 => self.modes.sixel_display = on,
+            8452 => self.modes.sixel_cursor_right = on,
             _ => log::debug!("unhandled private mode {mode} = {on}"),
         }
         self.dirty = true;
@@ -2574,6 +2609,8 @@ impl Screen {
             2004 => m.bracketed_paste,
             2026 => m.synchronized,
             2027 => m.grapheme_clusters,
+            80 => m.sixel_display,
+            8452 => m.sixel_cursor_right,
             _ => return None,
         })
     }
