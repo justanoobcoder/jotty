@@ -110,8 +110,13 @@ nothing surprises you.
   the cursor's line when a width change reflows the text.
 - **Sixel graphics**: images are at most 4096 pixels per side (the rest is
   cut off) and are drawn at their pixel size, whatever the font size. The
-  pixel aspect ratio is taken as 1:1. Color registers are private to each
-  image. Changing the number of color registers or the image size with
+  pixel aspect ratio comes only from the raster attributes (`"`), as in
+  foot: the first parameter of the sequence (P1) is ignored, as xterm
+  does, so an image without them has square pixels. Once an image has
+  started drawing, its aspect ratio can't change. A ratio of 0 means 1,
+  and a pixel is at most 10 pixels on a side, so ratios whose terms
+  exceed 10 are approximated. Color registers are private to each image.
+  Changing the number of color registers or the image size with
   XTSMGRAPHICS isn't supported. In sixel display mode (DECSDM, mode 80),
   images go at the top left and are cut at the bottom of the screen, as in
   xterm. Cells a sixel image covers are cut out of it at the cell size it

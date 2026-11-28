@@ -15,6 +15,7 @@ CHANGELOG
 - Hints label whole IPv6 addresses with a zone, a prefix length or an IPv4 part, such as `fe80::1%eth0` or `2001:db8::/32`
 - Programs can clear the clipboard by copying nothing (OSC 52 with no text), as in xterm
 - Text that programs copy to the clipboard (OSC 52) with stray characters in it is still copied, as in xterm
+- Sixel images with non-square pixels are no longer squashed
 - Files with a line number opened from hints now open at the right line in Helix, VS Code, Zed and Sublime Text too, and at the right column in most editors
 - Text being composed with an input method near the end of a line is no longer cut off: it moves left to fit
 

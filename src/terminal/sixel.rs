@@ -14,6 +14,9 @@ pub const MAX_SIDE: usize = 4096;
 const PIXELS_PER_BYTE: usize = 16_384;
 /// How many color registers an image has.
 pub const REGISTERS: usize = 256;
+/// The largest side of a pixel, in canvas pixels, that a pixel aspect ratio
+/// can ask for: the range DEC's sixel manual gives for either axis.
+const MAX_ASPECT: u32 = 10;
 
 /// The VT340's default colors for the first 16 registers, in percent.
 const VT340: [[u32; 3]; 16] = [
@@ -67,6 +70,9 @@ pub struct Decoder {
     y: usize,
     /// How many times the next sixel is drawn (`!`).
     repeat: usize,
+    /// The width and height on the canvas of each pixel the image sends,
+    /// from the pixel aspect ratio of the raster attributes.
+    aspect: (usize, usize),
     /// The size the raster attributes declared.
     declared: (usize, usize),
     /// The extent drawn so far: past the rightmost sixel and the lowest
@@ -100,6 +106,7 @@ impl Decoder {
             x: 0,
             y: 0,
             repeat: 1,
+            aspect: (1, 1),
             declared: (0, 0),
             extent: (0, 0),
             pending: Pending::None,
@@ -141,7 +148,7 @@ impl Decoder {
             }
             b'-' => {
                 self.x = 0;
-                self.y += 6;
+                self.y += 6 * self.aspect.1;
                 self.repeat = 1;
             }
             b'"' => self.begin(Pending::Raster),
@@ -205,9 +212,17 @@ impl Decoder {
         match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::None => {}
             Pending::Raster => {
-                // The pixel aspect ratio (`a`, `b`) is taken as 1:1, which
-                // is what encoders send.
-                self.declared = ((c as usize).min(MAX_SIDE), (d as usize).min(MAX_SIDE));
+                // `a` : `b` is the pixel aspect ratio, height to width. As in
+                // foot, it can't change once sixels are drawn: the canvas
+                // would have to be stretched.
+                if self.extent == (0, 0) {
+                    self.aspect = aspect(a, b);
+                }
+                let (width, height) = self.aspect;
+                self.declared = (
+                    (c as usize * width).min(MAX_SIDE),
+                    (d as usize * height).min(MAX_SIDE),
+                );
             }
             Pending::Color => {
                 let register = a as usize % REGISTERS;
@@ -228,9 +243,11 @@ impl Decoder {
     /// Draws a sixel with `bits` (bit 0 at the top) `repeat` times, and
     /// moves past it. Past the budget, it only moves.
     fn sixel(&mut self, bits: u8, repeat: usize) {
+        let (width, height) = self.aspect;
         let start = self.x;
-        let end = start.saturating_add(repeat).min(MAX_SIDE);
-        self.x = start.saturating_add(repeat);
+        let run = repeat.saturating_mul(width);
+        let end = start.saturating_add(run).min(MAX_SIDE);
+        self.x = start.saturating_add(run);
         if start >= end || self.y >= MAX_SIDE {
             return;
         }
@@ -240,23 +257,26 @@ impl Decoder {
             return;
         }
         // Just past the lowest bit set.
-        let bottom = (self.y + 8 - bits.leading_zeros() as usize).min(MAX_SIDE);
-        if !self.reserve(end, bottom) || !self.spend((end - start) * bits.count_ones() as usize) {
+        let bottom = (self.y + (8 - bits.leading_zeros() as usize) * height).min(MAX_SIDE);
+        let painted = (end - start) * bits.count_ones() as usize * height;
+        if !self.reserve(end, bottom) || !self.spend(painted) {
             return;
         }
         self.extent = (self.extent.0.max(end), self.extent.1.max(bottom));
         let color = self.color;
         for bit in 0..6 {
-            let y = self.y + bit;
-            if bits & (1 << bit) == 0 || y >= MAX_SIDE {
+            if bits & (1 << bit) == 0 {
                 continue;
             }
-            let row = y * self.stride * 4;
-            for pixel in self.pixels[row + start * 4..row + end * 4]
-                .as_chunks_mut::<4>()
-                .0
-            {
-                *pixel = color;
+            let top = self.y + bit * height;
+            for y in top..(top + height).min(MAX_SIDE) {
+                let row = y * self.stride * 4;
+                for pixel in self.pixels[row + start * 4..row + end * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                {
+                    *pixel = color;
+                }
             }
         }
     }
@@ -312,6 +332,20 @@ impl Decoder {
         }
         true
     }
+}
+
+/// The width and height on the canvas of a pixel whose aspect ratio is
+/// `pan` : `pad` (height to width), in lowest terms: 2:2 is 1:1, and 0
+/// means 1. Each side is at most `MAX_ASPECT`, so a ratio whose terms
+/// exceed it is approximated.
+fn aspect(pan: u32, pad: u32) -> (usize, usize) {
+    let (pan, pad) = (pan.max(1), pad.max(1));
+    let (mut a, mut b) = (pan, pad);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let side = |n: u32| (n / a).min(MAX_ASPECT) as usize;
+    (side(pad), side(pan))
 }
 
 /// An opaque color from red, green and blue in percent.
@@ -400,6 +434,70 @@ mod tests {
         assert_eq!((image.width, image.height), (3, 4));
         assert_eq!(pixel(&image, 0, 0), [255, 255, 255, 255]);
         assert_eq!(pixel(&image, 2, 3), [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn the_pixel_aspect_ratio_stretches_each_pixel() {
+        // 2:1, height to width: each pixel takes two rows, and so does
+        // the declared height.
+        let image = decode(false, b"\"2;1;2;4#1;2;100;100;100@-@").expect("an image");
+        assert_eq!((image.width, image.height), (2, 14));
+        let white = [255, 255, 255, 255];
+        assert_eq!(pixel(&image, 0, 0), white);
+        assert_eq!(pixel(&image, 0, 1), white);
+        assert_eq!(pixel(&image, 0, 2), [1, 2, 3, 255]);
+        // `-` moves down six pixels, twelve rows.
+        assert_eq!(pixel(&image, 0, 12), white);
+        assert_eq!(pixel(&image, 0, 13), white);
+        // 1:3: three columns per pixel, repeats included.
+        let image = decode(true, b"\"1;3#1;2;100;0;0!2@").expect("an image");
+        assert_eq!((image.width, image.height), (6, 1));
+        assert!(image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn pixel_aspect_ratios_are_reduced_and_capped() {
+        assert_eq!(aspect(1, 1), (1, 1));
+        assert_eq!(aspect(0, 0), (1, 1));
+        assert_eq!(aspect(4, 2), (1, 2));
+        assert_eq!(aspect(9, 6), (2, 3));
+        assert_eq!(aspect(1 << 20, 1), (1, MAX_ASPECT as usize));
+        assert_eq!(aspect(21, 20), (MAX_ASPECT as usize, MAX_ASPECT as usize));
+    }
+
+    #[test]
+    fn the_pixel_aspect_ratio_cant_change_after_drawing() {
+        // The declared size keeps the 1:1 the image started with.
+        let image = decode(false, b"#1;2;100;0;0@\"2;1;3;4@").expect("an image");
+        assert_eq!((image.width, image.height), (3, 4));
+        assert_eq!(pixel(&image, 1, 0), [255, 0, 0, 255]);
+        assert_eq!(pixel(&image, 1, 1), [1, 2, 3, 255]);
+    }
+
+    #[test]
+    fn the_pixel_aspect_ratio_applies_after_a_band_moved_down() {
+        // Nothing is drawn yet, so it still applies; the band already
+        // moved down stays six rows.
+        let image = decode(true, b"-\"2;1#1;2;100;0;0@").expect("an image");
+        assert_eq!((image.width, image.height), (1, 8));
+        assert_eq!(pixel(&image, 0, 5), [0, 0, 0, 0]);
+        assert_eq!(pixel(&image, 0, 6), [255, 0, 0, 255]);
+        assert_eq!(pixel(&image, 0, 7), [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn large_pixels_stay_within_the_canvas() {
+        // 10 rows a pixel: a band is 60 rows, so 69 bands pass 4096.
+        let mut data = b"\"10;1#1;2;100;0;0".to_vec();
+        for _ in 0..69 {
+            data.extend(b"~-");
+        }
+        let image = decode(true, &data).expect("an image");
+        assert_eq!((image.width, image.height), (1, 4096));
+        assert!(image.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        // 10 columns a pixel: 500 pass it too.
+        let image = decode(true, b"\"1;10#1;2;100;0;0!500~").expect("an image");
+        assert_eq!((image.width, image.height), (4096, 6));
     }
 
     #[test]
