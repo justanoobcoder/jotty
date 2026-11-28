@@ -8,6 +8,10 @@ CHANGELOG
 - Programs such as Vim can tell Ctrl+Enter, Shift+Enter, Ctrl+Tab and similar keys apart from the plain key, with xterm's `modifyOtherKeys`
 - On Cyrillic, Greek and other non-Latin keyboard layouts, programs that use the kitty keyboard protocol and ask for alternate keys can tell which Latin letter a key stands for, for shortcuts such as Ctrl+C
 
+### Fixes
+
+- Files with a line number opened from hints now open at the right line in Helix, VS Code, Zed and Sublime Text too, and at the right column in most editors
+
 ## 2.4.0
 
 ### Features

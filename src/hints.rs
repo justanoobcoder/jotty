@@ -7,6 +7,7 @@ use std::ops::Range;
 
 use regex::Regex;
 
+use crate::editor::Position;
 use crate::links::{self, Detector, LINK_REACH, Link};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::Screen;
@@ -236,10 +237,11 @@ pub fn find(
     targets
 }
 
-/// The path and the line number of a path followed by one, and maybe a
-/// column, as compilers and grep print them: `src/main.rs:12:5`, `x.c:12:`.
+/// The path and the position of a path followed by a line number, and
+/// maybe a column, as compilers and grep print them: `src/main.rs:12:5`,
+/// `x.c:12:`.
 #[must_use]
-pub fn split_line(text: &str) -> Option<(&str, u32)> {
+pub fn split_line(text: &str) -> Option<(&str, Position)> {
     let number = |s: &str| {
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -254,9 +256,19 @@ pub fn split_line(text: &str) -> Option<(&str, u32)> {
         && let Some(line) = number(line)
         && !path.is_empty()
     {
-        return Some((path, line));
+        return Some((
+            path,
+            Position {
+                line,
+                column: Some(last),
+            },
+        ));
     }
-    (!rest.is_empty()).then_some((rest, last))
+    let position = Position {
+        line: last,
+        column: None,
+    };
+    (!rest.is_empty()).then_some((rest, position))
 }
 
 /// The text of `start..=end` on `screen`.
@@ -572,10 +584,14 @@ mod tests {
 
     #[test]
     fn splits_off_line_numbers() {
-        assert_eq!(split_line("src/a.rs:12:5"), Some(("src/a.rs", 12)));
-        assert_eq!(split_line("src/a.rs:12:"), Some(("src/a.rs", 12)));
-        assert_eq!(split_line("/etc/x:120"), Some(("/etc/x", 120)));
-        assert_eq!(split_line("a:b:12"), Some(("a:b", 12)));
+        let at = |line, column| Position { line, column };
+        assert_eq!(
+            split_line("src/a.rs:12:5"),
+            Some(("src/a.rs", at(12, Some(5))))
+        );
+        assert_eq!(split_line("src/a.rs:12:"), Some(("src/a.rs", at(12, None))));
+        assert_eq!(split_line("/etc/x:120"), Some(("/etc/x", at(120, None))));
+        assert_eq!(split_line("a:b:12"), Some(("a:b", at(12, None))));
         for none in [
             "src/a.rs",
             "a.rs:",
