@@ -5,7 +5,7 @@ CHANGELOG
 
 ### Features
 
-- On Cyrillic, Greek and other non-Latin keyboard layouts, programs that use the kitty keyboard protocol can tell which Latin letter a key stands for, for shortcuts such as Ctrl+C
+- On Cyrillic, Greek and other non-Latin keyboard layouts, programs that use the kitty keyboard protocol and ask for alternate keys can tell which Latin letter a key stands for, for shortcuts such as Ctrl+C
 
 ## 2.4.0
 

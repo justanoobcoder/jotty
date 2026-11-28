@@ -838,6 +838,13 @@ mod tests {
         assert_eq!(enc(&es, NONE, f), "\u{441}");
         let all = f | kitty::ALL_KEYS;
         assert_eq!(enc(&es, NONE, all), "\x1b[1089::99u");
+        let text = all | kitty::TEXT | kitty::EVENTS;
+        assert_eq!(enc(&es, NONE, text), "\x1b[1089::99;1;1089u");
+        let release = Key {
+            action: KeyAction::Release,
+            ..es
+        };
+        assert_eq!(enc(&release, CTRL, text), "\x1b[1089::99;5:3u");
     }
 
     #[test]
