@@ -63,12 +63,14 @@ Shift+Escape and Shift+Backspace; Ctrl+Backspace stays `^H`. On a Cyrillic or Gr
 Ctrl+letter uses the Latin letter on the key, as for control characters.
 
 Pointer events go through the same split. When the program has enabled
-mouse reporting (the terminal tracks DECSET 9/1000/1002/1003 and 1006) and
-Shift isn't held, `app.rs` maps the pointer position to a cell and
-`encode_mouse` turns the event into an SGR (`CSI < b;x;y M/m`) or legacy
-(`CSI M` + three bytes) report. Motion is reported once per cell, the
-wheel once per notch (buttons 64–67), and a release always follows a
-reported press. Otherwise the pointer selects text and scrolls the history.
+mouse reporting (the terminal tracks DECSET 9/1000/1002/1003 and the
+encodings 1006/1015/1016) and Shift isn't held, `app.rs` maps the pointer
+position to a cell (or, for 1016, a pixel of the text area) and
+`encode_mouse` turns the event into an SGR (`CSI < b;x;y M/m`), urxvt
+(`CSI b;x;y M`) or legacy (`CSI M` + three bytes) report. Motion is
+reported once per cell (or pixel), the wheel once per notch (buttons
+64–67), and a release always follows a reported press. Otherwise the
+pointer selects text and scrolls the history.
 
 ## Input method (`ime.rs`, `app.rs`)
 

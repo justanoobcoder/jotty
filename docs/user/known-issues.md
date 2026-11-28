@@ -59,9 +59,12 @@ nothing surprises you.
   text, the rows below the screen that no longer fit are dropped, so that
   the cursor stays visible.
 - Mouse reporting supports X10 (`?9`), normal (`?1000`), button-motion
-  (`?1002`) and any-motion (`?1003`) tracking in the SGR (`?1006`) and
-  legacy encodings. Not supported: the UTF-8 (`?1005`) and urxvt (`?1015`)
-  encodings, highlight tracking (`?1001`), and pixel positions (`?1016`).
+  (`?1002`) and any-motion (`?1003`) tracking in the legacy, SGR
+  (`?1006`), urxvt (`?1015`) and SGR pixel (`?1016`) encodings. Not
+  supported: the UTF-8 encoding (`?1005`) and highlight tracking
+  (`?1001`). Pixel positions count from the top-left corner of the text,
+  inside the padding, in the same pixels as the cell size reports
+  (`CSI 16 t`); with any-motion tracking, every pixel moved is reported.
   In the legacy encoding, positions past column or row 223 can't be
   reported, so those events are dropped.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
@@ -108,17 +111,18 @@ nothing surprises you.
 - **Sixel graphics**: images are at most 4096 pixels per side (the rest is
   cut off) and are drawn at their pixel size, whatever the font size. The
   pixel aspect ratio is taken as 1:1. Color registers are private to each
-  image. Sixel display mode (DECSDM, mode 80) and the cursor-right-of-image
-  mode (8452) are not supported, nor is changing the number of color
-  registers or the image size with XTSMGRAPHICS. Cells a sixel image covers
-  are cut out of it at the cell size it was placed with; after a font size
-  change the cut is off. An image may allocate and paint 16384 pixels per
-  byte it is sent in (a real image needs at most about 7000); what it draws
-  past that is dropped, so a few bytes can't cost a full canvas. Still,
-  heavily repeated sixels make a few megabytes of output slow to decode.
-  An image cut short by CAN or SUB is shown as far as it got, where xterm
-  drops it. Cutting images into pieces counts toward the 4096 placements,
-  past which the oldest pieces go.
+  image. Changing the number of color registers or the image size with
+  XTSMGRAPHICS isn't supported. In sixel display mode (DECSDM, mode 80),
+  images go at the top left and are cut at the bottom of the screen, as in
+  xterm. Cells a sixel image covers are cut out of it at the cell size it
+  was placed with; after a font size change the cut is off. An image may
+  allocate and paint 16384 pixels per byte it is sent in (a real image
+  needs at most about 7000); what it draws past that is dropped, so a few
+  bytes can't cost a full canvas. Still, heavily repeated sixels make a
+  few megabytes of output slow to decode. An image cut short by CAN or SUB
+  is shown as far as it got, where xterm drops it. Cutting images into
+  pieces counts toward the 4096 placements, past which the oldest pieces
+  go.
 - **OSC 52** only writes the clipboard: queries (`?`) are never answered.
   An empty payload clears it, but one that isn't valid base64 is ignored,
   where xterm clears. A payload over 16 MiB of base64 is dropped. Only the
@@ -263,15 +267,13 @@ nothing surprises you.
   name a file that exists in the current directory of the program in the
   foreground. Inside a multiplexer that program is the multiplexer, so
   they usually aren't labeled, and files from `ls` in a pane can't be
-  opened (Ctrl+O looks for them in the multiplexer's directory). IPv6
-  addresses with a zone (`%eth0`), a prefix length or an IPv4 tail
-  (`::ffff:1.2.3.4`) are only labeled in part. Targets that start above
-  the top row or end below the bottom row (a long URL cut by the edge)
-  aren't labeled. A path with a line number opens in the editor in the
-  form that editor takes, known by the program's name; any other editor
-  gets `+LINE` and no column. Hex hashes in mixed case aren't matched.
-  Bringing the labels up checks every name on the screen on the file
-  system, from the event loop (each once), as marking files does.
+  opened (Ctrl+O looks for them in the multiplexer's directory). Targets
+  that start above the top row or end below the bottom row (a long URL cut
+  by the edge) aren't labeled. A path with a line number opens in the
+  editor in the form that editor takes, known by the program's name; any
+  other editor gets `+LINE` and no column. Hex hashes in mixed case aren't
+  matched. Bringing the labels up checks every name on the screen on the
+  file system, from the event loop (each once), as marking files does.
 - No `idle-inhibit`.
 - Dropped files are typed as paths, quoted for POSIX shells and fish. A
   `file://` URI's host is ignored; in a path, bytes that aren't UTF-8 are
