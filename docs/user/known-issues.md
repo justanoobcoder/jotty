@@ -253,9 +253,14 @@ nothing surprises you.
   window is resized or the alternate screen switches. Ctrl+right dragging
   over `ls -l` output may also mark files that other columns (a user name,
   a month) happen to name. At most 1000 files are marked.
-- Marking and dragging files check them on the file system from the event
-  loop: a sweep tries up to 10000 names. On a slow network mount, every
-  window waits meanwhile.
+- Sweeping over files to mark them (up to 10000 names tried) and bringing
+  hints up check the names on the file system on another thread, so a
+  slow network mount only delays them. Names that output prints meanwhile
+  aren't labeled or marked; while a check hangs (a dead mount), hints and
+  sweeps wait for it. Marking or opening one file,
+  hovering a link with Ctrl and dragging the marked files still check
+  them from the event loop; on a slow network mount, every window waits
+  meanwhile.
 - Relative file paths are resolved in the directory the foreground program
   is in now, not where the path was printed. After a `cd`, or over SSH,
   older output may point to the wrong place (or nowhere, and then isn't a
@@ -272,8 +277,8 @@ nothing surprises you.
   by the edge) aren't labeled. A path with a line number opens in the
   editor in the form that editor takes, known by the program's name; any
   other editor gets `+LINE` and no column. Hex hashes in mixed case aren't
-  matched. Bringing the labels up checks every name on the screen on the
-  file system, from the event loop (each once), as marking files does.
+  matched. The labels come up once every name on the screen has been
+  checked on the file system, on another thread.
 - No `idle-inhibit`.
 - Dropped files are typed as paths, quoted for POSIX shells and fish. A
   `file://` URI's host is ignored; in a path, bytes that aren't UTF-8 are

@@ -30,9 +30,27 @@ hashes of 7 to 128 characters in one case with both letters and digits
 (`1af659b` or `1AF659B`, not `deadbeef` or `1aF659b`), and names of
 existing files. Paths and names may end in a line number and a column
 (`src/main.rs:12:5`, `x.c:12:` without the final colon). The newest output
-gets the shortest labels. Whether a target names a file is checked when it
-is opened; one with a line number opens in `terminal.editor` with `+LINE`
-in a new window (`hints::split_line`, `TermWindow::open_file_in_editor`). Copying a link gives its target (the URL of a hyperlink, the
-absolute path of a file). Output keeps arriving while the labels are up:
+gets the shortest labels. Whether a target names a file is checked again
+when it is opened; one with a line number opens in `terminal.editor` at
+its line and column, in the form that editor takes (`editor::open_at`), in
+a new window (`hints::split_line`, `TermWindow::open_file_in_editor`).
+Copying a link gives its target (the URL of a hyperlink, the absolute path
+of a file). Output keeps arriving while the labels are up:
 targets move with their text, those whose text changes are dropped, and a
 resize takes the labels down.
+
+**Checking names off the event loop.** Hints and a sweep that marks files
+may check thousands of names, and a slow network mount would stall every
+window. Both run twice. The first run answers each name from
+`TermWindow::fs_lookups` and gathers the ones it lacks; a thread looks
+those up (`look_up_paths`) and sends the answers back over a channel.
+The second run (`Lookup::Final`) has them, and takes a name it still
+lacks as missing: one from output that came meanwhile, or one a sweep
+reaches only because a name that now resolves took fewer of its 10000
+tries. A window runs one lookup thread at most, as one stuck on a dead
+mount never returns: a newer request replaces the one waiting and starts
+again with the running job's answers. A sweep waiting for answers follows
+its text as output scrolls, and is dropped when its text is gone or the
+grid changes; hints that come back while search, vi mode or other hints
+are up are dropped too. Single checks (Ctrl+hover, a click, opening a
+target, dragging the marks) stay on the event loop.
