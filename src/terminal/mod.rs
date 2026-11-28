@@ -1165,14 +1165,9 @@ impl Screen {
             log::debug!("ignoring an OSC 52 clipboard query");
             return;
         }
-        let text = match graphics::base64(data) {
-            Ok(text) => String::from_utf8_lossy(&text).into_owned(),
-            Err(e) => {
-                log::debug!("bad OSC 52 payload: {e}");
-                return;
-            }
-        };
-        // An empty text clears the selections, as in xterm.
+        // As in xterm, bytes outside the base64 alphabet are skipped, and an
+        // empty text (also one that was all such bytes) clears the selections.
+        let text = String::from_utf8_lossy(&graphics::base64_lenient(data)).into_owned();
         // `c` is the clipboard; `p` and `s` (xterm's "select", PRIMARY by
         // default) the primary selection. Without either (an empty list,
         // or only `q` and cut buffers, which Wayland lacks), the clipboard.

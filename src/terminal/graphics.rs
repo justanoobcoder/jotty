@@ -957,6 +957,18 @@ fn reply(cmd: &Command, result: Result<(), String>) -> Option<String> {
 
 /// Decodes standard base64, ignoring padding and whitespace.
 pub(super) fn base64(text: &[u8]) -> Result<Vec<u8>, String> {
+    decode_base64(text, false)
+}
+
+/// Decodes standard base64, skipping every byte that isn't part of the
+/// alphabet, as xterm does for OSC 52.
+pub(super) fn base64_lenient(text: &[u8]) -> Vec<u8> {
+    decode_base64(text, true).unwrap_or_default()
+}
+
+/// Decodes standard base64. Padding and whitespace are ignored; other bytes
+/// outside the alphabet too when `lenient`, or else they fail the decoding.
+fn decode_base64(text: &[u8], lenient: bool) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(text.len() / 4 * 3);
     let mut acc = 0u32;
     let mut bits = 0;
@@ -968,6 +980,7 @@ pub(super) fn base64(text: &[u8]) -> Result<Vec<u8>, String> {
             b'+' => 62,
             b'/' => 63,
             b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ if lenient => continue,
             _ => return Err("EINVAL: bad base64 payload".into()),
         };
         acc = (acc << 6) | u32::from(value);
@@ -1270,6 +1283,8 @@ mod tests {
         assert_eq!(base64(b"AAAA").unwrap(), [0, 0, 0]);
         assert_eq!(base64(b"aGk=").unwrap(), b"hi");
         assert!(base64(b"a*").is_err());
+        assert_eq!(base64_lenient(b"a*G!k="), b"hi");
+        assert!(base64_lenient(b"!!!").is_empty());
     }
 
     #[test]

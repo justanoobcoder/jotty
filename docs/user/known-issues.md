@@ -124,8 +124,8 @@ nothing surprises you.
   pieces counts toward the 4096 placements, past which the oldest pieces
   go.
 - **OSC 52** only writes the clipboard: queries (`?`) are never answered.
-  An empty payload clears it, but one that isn't valid base64 is ignored,
-  where xterm clears. A payload over 16 MiB of base64 is dropped. Only the
+  As in xterm, bytes outside base64 are skipped, and an empty payload
+  clears it. A payload over 16 MiB of base64 is dropped. Only the
   clipboard (`c`) and the primary selection (`p`, `s`) exist; targets
   naming neither (empty, `q`, cut buffers) mean the clipboard. Compositors
   only take a selection with the serial of an input event the window

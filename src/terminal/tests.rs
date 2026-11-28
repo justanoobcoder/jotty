@@ -2361,14 +2361,28 @@ fn osc_52_queries_are_not_answered() {
 }
 
 #[test]
-fn bad_osc_52_payloads_are_ignored() {
-    for input in [&b"\x1b]52;c;!!!\x07"[..], b"\x1b]52;c\x07"] {
-        let mut t = term(10, 1);
-        t.feed(input);
-        t.feed(b"ok");
-        assert_eq!(lines(&t), ["ok"]);
-        assert_eq!(t.screen_mut().take_clipboard_write(), None);
-    }
+fn osc_52_without_a_payload_is_ignored() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]52;c\x07ok");
+    assert_eq!(lines(&t), ["ok"]);
+    assert_eq!(t.screen_mut().take_clipboard_write(), None);
+}
+
+#[test]
+fn osc_52_skips_bytes_outside_base64() {
+    // As in xterm: the rest is decoded, and nothing left clears.
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]52;c;a!G*k\x07ok");
+    assert_eq!(lines(&t), ["ok"]);
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("hi", true, false)
+    );
+    t.feed(b"\x1b]52;c;!!!\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", true, false)
+    );
 }
 
 #[test]
