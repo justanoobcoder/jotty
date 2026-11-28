@@ -19,8 +19,11 @@ The newest output gets the shortest labels.
 
 A path followed by a line number, as compilers and `grep -n` print it
 (`src/main.rs:12:5`), opens in [`terminal.editor`](shell-integration.md#the-editor)
-at that line, in a new window. The editor gets `+12` before the file, which
-vi, Vim, Neovim, nano, Emacs and micro understand. Labels are typed by the
+at that line and column, in a new window. The editor gets them in the form
+it takes: `file:12:5` for Helix, Zed and Sublime Text, `-g file:12:5` for
+VS Code (and VSCodium, Cursor), `+12:5` for Emacs, Kakoune and micro,
+`+12,5` for nano, a jump to the column for Vim and Neovim, and `+12` before
+the file for any other editor (`vi` included). Labels are typed by the
 key's letter in a Latin layout, whatever layout is active.
 
 ## Labels

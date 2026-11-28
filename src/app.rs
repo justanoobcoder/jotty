@@ -93,7 +93,7 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
 
 use crate::config::{Config, OutputClick, RendererKind, StartupMode};
 use crate::drop;
-use crate::editor::{self, TempFile};
+use crate::editor::{self, Position, TempFile};
 use crate::file_marks::{FileMark, FileMarks};
 use crate::font::{self, Fonts};
 use crate::hints::{self, Hints, Patterns};
@@ -2008,11 +2008,11 @@ impl TermWindow {
         // A file with a line number opens in the editor, at the line.
         if matches!(action, HintAction::Open | HintAction::Default)
             && target.link.is_none()
-            && let Some((name, line)) = hints::split_line(&target.text)
+            && let Some((name, position)) = hints::split_line(&target.text)
             && let Some((path, /* is_dir= */ false)) = self.resolve_name(name, &OnceCell::new())
         {
             self.end_hints();
-            return self.open_file_in_editor(shared, &path, line);
+            return self.open_file_in_editor(shared, &path, position);
         }
         // Checked now, not when the labels came up: the file may be gone.
         let link = match action {
@@ -2417,14 +2417,14 @@ impl TermWindow {
         }));
     }
 
-    /// Opens the file at `path` in `terminal.editor` at `line`, in a new
-    /// window in the current directory.
-    fn open_file_in_editor(&self, shared: &mut Shared, path: &Path, line: u32) {
+    /// Opens the file at `path` in `terminal.editor` at `position`, in a
+    /// new window in the current directory.
+    fn open_file_in_editor(&self, shared: &mut Shared, path: &Path, position: Position) {
         let mut command = editor::command(&self.config.terminal.editor);
-        command.push(format!("+{line}").into());
-        command.push(path.into());
+        let args = editor::open_at(&command[0], path, position);
+        command.extend(args);
         log::info!(
-            "opening {} at line {line} in {:?}",
+            "opening {} at {position:?} in {:?}",
             path.display(),
             command[0]
         );
