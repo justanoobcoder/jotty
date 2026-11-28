@@ -2344,8 +2344,8 @@ impl TermWindow {
         let pad = f64::from(self.padding());
         let cell = self.renderer.cell();
         let screen = self.term.screen();
-        let width = screen.cols() * cell.width as usize;
-        let height = screen.rows() * cell.height as usize;
+        let width = (screen.cols() * cell.width as usize).max(1);
+        let height = (screen.rows() * cell.height as usize).max(1);
         let px = (x * self.scale - pad).floor().max(0.0) as usize;
         let py = (y * self.scale - pad).floor().max(0.0) as usize;
         (px.min(width - 1), py.min(height - 1))

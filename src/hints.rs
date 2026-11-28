@@ -50,7 +50,7 @@ impl Patterns {
                 .iter()
                 .map(|p| Regex::new(p))
                 .collect::<Result<_, _>>()?,
-            ipv6: Regex::new(r"[0-9A-Fa-f:]+(?:(?:\.\d{1,3}){3})?(?:%[\w-]+)?(?:/\d{1,3})?")?,
+            ipv6: Regex::new(r"[0-9A-Fa-f:]+(?:(?:\.[0-9]{1,3}){3})?(?:%[\w-]+)?(?:/[0-9]{1,3})?")?,
             ipv4: Regex::new(&format!(
                 r"\b(?:{octet}\.){{3}}{octet}(?:/\d{{1,2}}|:\d{{1,5}})?\b"
             ))?,
@@ -511,6 +511,7 @@ mod tests {
         // A prefix too long, or an IPv4 tail that isn't one, and it's not
         // an address.
         assert_eq!(matched("2001:db8::/129"), Vec::<&str>::new());
+        assert_eq!(matched("fe80::1%eth0: up"), ["fe80::1%eth0"]);
         assert_eq!(matched("::ffff:192.0.2.999"), Vec::<&str>::new());
         // Rust paths and times aren't addresses.
         assert_eq!(matched("std::fs at 12:30:45"), Vec::<&str>::new());
