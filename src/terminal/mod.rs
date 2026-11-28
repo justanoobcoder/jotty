@@ -413,6 +413,9 @@ pub struct Modes {
     pub synchronized: bool,
     /// `?5` (DECSCNM): the default foreground and background are swapped.
     pub reverse_video: bool,
+    /// xterm's `modifyOtherKeys` level (`CSI > 4 ; n m`): 0 off, 1 for
+    /// keys that have no meaning yet with their modifiers, 2 for all.
+    pub modify_other_keys: u8,
     /// `?2027`: a grapheme cluster takes the cells of one character, one
     /// or two, rather than those of each of its characters.
     grapheme_clusters: bool,
@@ -433,6 +436,7 @@ impl Default for Modes {
             mouse_sgr: false,
             synchronized: false,
             reverse_video: false,
+            modify_other_keys: 0,
             grapheme_clusters: false,
             show_cursor: true,
             autowrap: true,
@@ -3068,6 +3072,18 @@ impl Perform for Screen {
             ([b'?', b'$'], 'p') => self.report_mode(raw(0), /* private= */ true),
             ([b'$'], 'p') => self.report_mode(raw(0), /* private= */ false),
             ([], 'm') => self.sgr(params),
+            // XTMODKEYS: only `modifyOtherKeys` (4); no value, or no
+            // resource at all (which vte passes as 0), resets it.
+            ([b'>'], 'm') if matches!(args, [] | [0] | [4] | [4, 0..=2]) => {
+                self.modes.modify_other_keys = raw(1) as u8;
+            }
+            // Disables `modifyOtherKeys`.
+            ([b'>'], 'n') if raw(0) == 4 => self.modes.modify_other_keys = 0,
+            // XTQMODKEYS.
+            ([b'?'], 'm') if raw(0) == 4 => {
+                let reply = format!("\x1b[>4;{}m", self.modes.modify_other_keys);
+                self.responses.extend_from_slice(reply.as_bytes());
+            }
             ([], 'r') => {
                 let top = arg(0, 1) - 1;
                 let bottom = arg(1, self.rows).min(self.rows) - 1;

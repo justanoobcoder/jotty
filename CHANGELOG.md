@@ -3,6 +3,10 @@ CHANGELOG
 
 ## Unreleased
 
+### Features
+
+- Programs such as Vim can tell Ctrl+Enter, Shift+Enter, Ctrl+Tab and similar keys apart from the plain key, with xterm's `modifyOtherKeys`
+
 ## 2.4.0
 
 ### Features

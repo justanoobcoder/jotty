@@ -47,6 +47,20 @@ every key as an escape code including modifier keys, and the key's text.
 Plain Enter, Tab and Backspace keep their usual bytes unless every key is
 reported.
 
+**modifyOtherKeys.** Without the kitty protocol, a program can turn on
+xterm's `modifyOtherKeys` with `CSI > 4 ; level m` (`CSI > 4 m` or
+`CSI > 4 n` turns it off, `CSI ? 4 m` queries it). Each terminal keeps one
+level for both screens; a reset clears it. Character keys, Enter, Tab,
+Backspace and Escape held with modifiers are then sent as
+`CSI 27 ; modifiers ; code ~`, where the code is the character the key's
+symbol stands for (Shift applied, so Ctrl+Shift+A is 65) or 13, 9, 127, 27.
+Level 1 leaves alone what already means something: Ctrl+letter, Ctrl with
+Space or a digit that makes a control character, Shift+Tab, Backspace, and
+Alt or Super combinations, which keep the Escape prefix. Level 2 encodes
+everything with Ctrl, Alt or Super, plus Shift+Enter, Shift+Space,
+Shift+Escape and Shift+Backspace; Ctrl+Backspace stays `^H`. On a Cyrillic or Greek layout,
+Ctrl+letter uses the Latin letter on the key, as for control characters.
+
 Pointer events go through the same split. When the program has enabled
 mouse reporting (the terminal tracks DECSET 9/1000/1002/1003 and 1006) and
 Shift isn't held, `app.rs` maps the pointer position to a cell and
