@@ -52,5 +52,13 @@ mount never returns: a newer request replaces the one waiting and starts
 again with the running job's answers. A sweep waiting for answers follows
 its text as output scrolls, and is dropped when its text is gone or the
 grid changes; hints that come back while search, vi mode or other hints
-are up are dropped too. Single checks (Ctrl+hover, a click, opening a
-target, dragging the marks) stay on the event loop.
+are up are dropped too. Clicking to mark one file, opening a target from
+hints and Ctrl+dragging run the same way (`FsWait`): opening goes on only
+while the same target is picked, and a drag only while its button is
+held, as its serial is that of the press. Ctrl+hover has its own check,
+apart from these, so that moving the pointer doesn't replace a request:
+the last path checked (`ResolvedPath`) is checked again after a second,
+keeping its old answer meanwhile, and a new one is no link until a
+thread answers; then the link is looked for again. One check runs at a
+time, and the link is looked for again when it answers, which checks the
+path under the pointer then.
