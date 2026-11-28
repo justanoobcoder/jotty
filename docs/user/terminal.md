@@ -46,6 +46,7 @@ or set `term = "xterm-256color"`, which works everywhere.
 Programs can copy to your clipboard with an escape sequence (OSC 52), even
 over SSH or inside tmux and zellij. Neovim's `"+y` does this, for example.
 
-- Programs can't read your clipboard this way.
+- Programs can't read your clipboard this way, but they can clear it by
+  copying nothing.
 - `osc52 = false` stops programs from copying too, so that a file you
   `cat` can't replace what you copied.

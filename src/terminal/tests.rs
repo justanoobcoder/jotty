@@ -2315,18 +2315,45 @@ fn osc_52_queries_are_not_answered() {
 }
 
 #[test]
-fn bad_or_empty_osc_52_payloads_are_ignored() {
-    for input in [
-        &b"\x1b]52;c;!!!\x07"[..],
-        b"\x1b]52;c;\x07",
-        b"\x1b]52;c\x07",
-    ] {
+fn bad_osc_52_payloads_are_ignored() {
+    for input in [&b"\x1b]52;c;!!!\x07"[..], b"\x1b]52;c\x07"] {
         let mut t = term(10, 1);
         t.feed(input);
         t.feed(b"ok");
         assert_eq!(lines(&t), ["ok"]);
         assert_eq!(t.screen_mut().take_clipboard_write(), None);
     }
+}
+
+#[test]
+fn empty_osc_52_payloads_clear_the_selections() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]52;c;\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", true, false)
+    );
+    t.feed(b"\x1b]52;pc;\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", true, true)
+    );
+    t.feed(b"\x1b]52;p;\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", false, true)
+    );
+    // The last write in one read wins, a clear like any other.
+    t.feed(b"\x1b]52;c;b25l\x07\x1b]52;c;\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", true, false)
+    );
+    t.feed(b"\x1b]52;c;\x07\x1b]52;c;b25l\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("one", true, false)
+    );
 }
 
 #[test]

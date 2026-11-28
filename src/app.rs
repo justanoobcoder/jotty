@@ -2971,16 +2971,33 @@ impl TermWindow {
     }
 
     /// Puts the text a program sent (OSC 52) on the clipboard or the
-    /// primary selection. Only the clipboard is shown: it is what pasting
-    /// elsewhere takes.
+    /// primary selection, or clears it for an empty text. Only the
+    /// clipboard is shown: it is what pasting elsewhere takes.
     fn write_clipboard(&mut self, shared: &mut Shared, write: ClipboardWrite) {
-        if let Some(text) = write.clipboard
-            && self.set_clipboard(shared, text)
-        {
-            self.show_copy_notice("Clipboard set by program".into());
+        match write.clipboard {
+            Some(text) if text.is_empty() => {
+                if let Some(device) = &shared.data_device {
+                    device.unset_selection(shared.last_serial);
+                    shared.copy_source = None;
+                    self.show_copy_notice("Clipboard cleared by program".into());
+                }
+            }
+            Some(text) => {
+                if self.set_clipboard(shared, text) {
+                    self.show_copy_notice("Clipboard set by program".into());
+                }
+            }
+            None => {}
         }
-        if let Some(text) = write.primary {
-            self.set_primary_text(shared, text);
+        match write.primary {
+            Some(text) if text.is_empty() => {
+                if let Some(device) = &shared.primary_device {
+                    device.unset_selection(shared.last_serial);
+                    shared.primary_source = None;
+                }
+            }
+            Some(text) => self.set_primary_text(shared, text),
+            None => {}
         }
     }
 
