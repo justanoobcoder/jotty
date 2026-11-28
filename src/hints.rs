@@ -24,7 +24,8 @@ const MAX_FILES: usize = 1000;
 pub struct Patterns {
     /// `hints.regex` from the config.
     extra: Vec<Regex>,
-    /// Runs that may be IPv6 addresses; [`ipv6`] checks them.
+    /// Runs that may be IPv6 addresses, with an IPv4 tail, a zone and a
+    /// prefix length; [`ipv6`] checks them.
     ipv6: Regex,
     ipv4: Regex,
     /// Hashes in the SRI format Nix prints (`sha256-…=`), each algorithm
@@ -49,7 +50,7 @@ impl Patterns {
                 .iter()
                 .map(|p| Regex::new(p))
                 .collect::<Result<_, _>>()?,
-            ipv6: Regex::new(r"[0-9A-Fa-f:]+")?,
+            ipv6: Regex::new(r"[0-9A-Fa-f:]+(?:(?:\.\d{1,3}){3})?(?:%[\w-]+)?(?:/\d{1,3})?")?,
             ipv4: Regex::new(&format!(
                 r"\b(?:{octet}\.){{3}}{octet}(?:/\d{{1,2}}|:\d{{1,5}})?\b"
             ))?,
@@ -123,9 +124,11 @@ fn without_final_dot(path: &str, span: Range<usize>) -> Range<usize> {
     }
 }
 
-/// The IPv6 address in `span` of `text`, a run of hex digits and colons,
-/// without a colon that ends a sentence. The run must stand on its own,
-/// so that `std::fs` (whose `d::f` would parse) is not an address.
+/// The IPv6 address in `span` of `text`, a run of hex digits and colons
+/// (maybe ending in an IPv4 address, and followed by a `%zone` and a
+/// `/prefix` length), without a colon that ends a sentence. The run must
+/// stand on its own, so that `std::fs` (whose `d::f` would parse) is not
+/// an address.
 fn ipv6(text: &str, mut span: Range<usize>) -> Option<Range<usize>> {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
     // A period after it may end a sentence.
@@ -142,9 +145,15 @@ fn ipv6(text: &str, mut span: Range<usize>) -> Option<Range<usize>> {
         span.end -= 1;
     }
     let candidate = &text[span.clone()];
-    let valid = candidate.matches(':').count() >= 2
-        && candidate.chars().any(|c| c.is_ascii_hexdigit())
-        && candidate.parse::<Ipv6Addr>().is_ok();
+    let (candidate, prefix) = match candidate.split_once('/') {
+        Some((address, prefix)) => (address, prefix.parse::<u8>().ok().filter(|&p| p <= 128)),
+        None => (candidate, Some(0)),
+    };
+    let address = candidate.split_once('%').map_or(candidate, |(a, _)| a);
+    let valid = prefix.is_some()
+        && address.matches(':').count() >= 2
+        && address.chars().any(|c| c.is_ascii_hexdigit())
+        && address.parse::<Ipv6Addr>().is_ok();
     valid.then_some(span)
 }
 
@@ -495,6 +504,14 @@ mod tests {
             ["fe80::1ff:fe23:4567:890a", "::1"]
         );
         assert_eq!(matched("ping ::1."), ["::1"]);
+        assert_eq!(
+            matched("fe80::1%eth0, 2001:db8::/32 and ::ffff:192.0.2.1/128."),
+            ["fe80::1%eth0", "2001:db8::/32", "::ffff:192.0.2.1/128"]
+        );
+        // A prefix too long, or an IPv4 tail that isn't one, and it's not
+        // an address.
+        assert_eq!(matched("2001:db8::/129"), Vec::<&str>::new());
+        assert_eq!(matched("::ffff:192.0.2.999"), Vec::<&str>::new());
         // Rust paths and times aren't addresses.
         assert_eq!(matched("std::fs at 12:30:45"), Vec::<&str>::new());
     }
