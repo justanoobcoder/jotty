@@ -120,14 +120,15 @@ nothing surprises you.
   drops it. Cutting images into pieces counts toward the 4096 placements,
   past which the oldest pieces go.
 - **OSC 52** only writes the clipboard: queries (`?`) are never answered.
-  An empty payload clears it, but one that isn't valid base64 is ignored
-  (xterm clears then too). A payload over 16 MiB of base64 is dropped. Only the clipboard (`c`) and the primary selection (`p`, `s`)
-  exist; targets naming neither (empty, `q`, cut buffers) mean the
-  clipboard. Compositors only take a selection with the serial of an input
-  event the window received: a write that comes before the window was
-  first focused waits for the focus (the last one for each selection, and
-  none if the window closes first); one that comes while it is unfocused
-  later is made with its last serial, which the compositor may refuse.
+  An empty payload clears it, but one that isn't valid base64 is ignored,
+  where xterm clears. A payload over 16 MiB of base64 is dropped. Only the
+  clipboard (`c`) and the primary selection (`p`, `s`) exist; targets
+  naming neither (empty, `q`, cut buffers) mean the clipboard. Compositors
+  only take a selection with the serial of an input event the window
+  received: a write that comes before the window was first focused waits
+  for the focus (the last one for each selection, and none if the window
+  closes first); one that comes while it is unfocused later is made with
+  its last serial, which the compositor may refuse.
 - **Long command notifications** time a command from when jotty reads
   its `OSC 133 ; C` mark to when it reads `D`, so output that waits to be
   read (a window still starting) shortens it. Of the commands that finish
