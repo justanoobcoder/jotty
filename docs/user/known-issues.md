@@ -119,15 +119,16 @@ nothing surprises you.
   An image cut short by CAN or SUB is shown as far as it got, where xterm
   drops it. Cutting images into pieces counts toward the 4096 placements,
   past which the oldest pieces go.
-- **OSC 52** only writes the clipboard: queries (`?`) are never answered,
-  and an empty payload doesn't clear it. A payload over 16 MiB of base64 is
-  dropped. Only the clipboard (`c`) and the primary selection (`p`, `s`)
-  exist; targets naming neither (empty, `q`, cut buffers) mean the
-  clipboard. Compositors only take a selection with the serial of an input
-  event the window received: a write that comes before the window was
-  first focused waits for the focus (the last one for each selection, and
-  none if the window closes first); one that comes while it is unfocused
-  later is made with its last serial, which the compositor may refuse.
+- **OSC 52** only writes the clipboard: queries (`?`) are never answered.
+  An empty payload clears it, but one that isn't valid base64 is ignored,
+  where xterm clears. A payload over 16 MiB of base64 is dropped. Only the
+  clipboard (`c`) and the primary selection (`p`, `s`) exist; targets
+  naming neither (empty, `q`, cut buffers) mean the clipboard. Compositors
+  only take a selection with the serial of an input event the window
+  received: a write that comes before the window was first focused waits
+  for the focus (the last one for each selection, and none if the window
+  closes first); one that comes while it is unfocused later is made with
+  its last serial, which the compositor may refuse.
 - **Long command notifications** time a command from when jotty reads
   its `OSC 133 ; C` mark to when it reads `D`, so output that waits to be
   read (a window still starting) shortens it. Of the commands that finish
@@ -304,8 +305,9 @@ nothing surprises you.
   (`org_kde_kwin_blur`) and Hyprland-specific mechanisms are not supported;
   on those compositors, use their window rules instead. The blur path has
   not been tested against a compositor that implements the protocol.
-- With transparency, the input-method preedit is drawn over a translucent
-  background, so text under it on the same row can show through faintly.
+- With transparency, the input-method preedit is drawn on an opaque
+  background, so that the text under it doesn't show through; it stands
+  out from the translucent window.
 - Every frame rebuilds the whole screen's quads. The CPU renderer then
   repaints and damages only the rows that changed, so typing is cheap, but
   output that scrolls the whole screen repaints all of it; on a large
