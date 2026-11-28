@@ -18,7 +18,7 @@ CHANGELOG
 
 ### Performance
 
-- Hints and marking files with a sweep no longer freeze every window while they check names on a slow network drive
+- Hints, marking and dragging files, and hovering links with Ctrl no longer freeze every window while they check files on a slow network drive
 
 ## 2.4.0
 
