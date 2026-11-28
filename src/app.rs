@@ -2521,6 +2521,7 @@ impl TermWindow {
     /// Underlines the link under the pointer while Ctrl is held, and shows
     /// a hand pointer over it.
     fn update_hovered_link(&mut self, shared: &mut Shared) {
+        let mut wanted = None;
         let link = if shared.modifiers.ctrl && self.pointer_inside && !self.reporting_mouse(shared)
         {
             let cwd = OnceCell::new();
@@ -2529,7 +2530,7 @@ impl TermWindow {
             // same path in the same directory once, not on every pointer
             // move and pty read. Until the answer comes, a path is no link
             // (or what it was when last checked).
-            let wanted = RefCell::new(None);
+            let wanted_cell = RefCell::new(None);
             let resolve = |text: &str| {
                 let path = expand_home(text)?;
                 let dir = if path.is_relative() {
@@ -2543,7 +2544,7 @@ impl TermWindow {
                     .filter(|cached| cached.text == text && cached.dir == dir);
                 if cached.is_none_or(|cached| cached.checked.elapsed() >= RESOLVED_PATH_TTL) {
                     let full = dir.as_ref().map_or(path.clone(), |dir| dir.join(&path));
-                    *wanted.borrow_mut() = Some((text.to_owned(), dir, full));
+                    *wanted_cell.borrow_mut() = Some((text.to_owned(), dir, full));
                 }
                 cached.and_then(|cached| cached.file.clone())
             };
@@ -2551,26 +2552,28 @@ impl TermWindow {
                 shared
                     .links
                     .link_at(self.term.screen(), self.point_at(self.pointer_pos), resolve);
-            if let Some((text, dir, full)) = wanted.into_inner() {
-                self.look_up_hovered(shared, text, dir, full);
-            }
+            wanted = wanted_cell.into_inner();
             link
         } else {
             self.resolved_path = None;
             None
         };
-        if link == self.hovered_link {
-            return;
+        if link != self.hovered_link {
+            self.hovered_link = link;
+            // A hidden pointer gets the new shape when it shows again.
+            if !self.pointer_hidden
+                && let Some(pointer) = &shared.pointer
+                && let Err(e) = pointer.set_cursor(&shared.conn, self.text_cursor())
+            {
+                log::debug!("cannot set cursor: {e}");
+            }
+            self.request_redraw();
         }
-        self.hovered_link = link;
-        // A hidden pointer gets the new shape when it shows again.
-        if !self.pointer_hidden
-            && let Some(pointer) = &shared.pointer
-            && let Err(e) = pointer.set_cursor(&shared.conn, self.text_cursor())
-        {
-            log::debug!("cannot set cursor: {e}");
+        // Last: without a thread, the answer comes at once and looks for
+        // the link again, which this call mustn't overwrite.
+        if let Some((text, dir, full)) = wanted {
+            self.look_up_hovered(shared, text, dir, full);
         }
-        self.request_redraw();
     }
 
     /// Checks `full`, the path a hovered link may name (`text` in `dir`),
