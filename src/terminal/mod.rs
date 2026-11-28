@@ -598,7 +598,7 @@ pub struct Notification {
 }
 
 /// Text a program asked to put on the clipboard and the primary selection
-/// (OSC 52), the last for each.
+/// (OSC 52), the last for each; an empty text clears it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClipboardWrite {
     pub clipboard: Option<String>,
@@ -1151,9 +1151,7 @@ impl Screen {
                 return;
             }
         };
-        if text.is_empty() {
-            return;
-        }
+        // An empty text clears the selections, as in xterm.
         // `c` is the clipboard; `p` and `s` (xterm's "select", PRIMARY by
         // default) the primary selection. Without either (an empty list,
         // or only `q` and cut buffers, which Wayland lacks), the clipboard.

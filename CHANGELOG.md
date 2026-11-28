@@ -10,6 +10,7 @@ CHANGELOG
 
 ### Fixes
 
+- Programs can clear the clipboard by copying nothing (OSC 52 with no text), as in xterm
 - Files with a line number opened from hints now open at the right line in Helix, VS Code, Zed and Sublime Text too, and at the right column in most editors
 
 ## 2.4.0
