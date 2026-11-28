@@ -175,6 +175,14 @@ mod tests {
         assert_eq!(at("nano", Some(5)), ["+12,5", "src/a.rs"]);
         assert_eq!(at("vi", Some(5)), ["+12", "src/a.rs"]);
         assert_eq!(at("less", None), ["+12", "src/a.rs"]);
+        assert_eq!(at("zeditor", Some(5)), ["src/a.rs:12:5"]);
+        assert_eq!(at("codium", None), ["-g", "src/a.rs:12"]);
+        assert_eq!(
+            at("/usr/bin/vim", Some(5)),
+            ["+call cursor(12, 5)", "src/a.rs"]
+        );
+        assert_eq!(at("kak", None), ["+12", "src/a.rs"]);
+        assert_eq!(at("", Some(5)), ["+12", "src/a.rs"]);
     }
 
     #[test]

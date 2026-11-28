@@ -249,19 +249,20 @@ nothing surprises you.
   link).
 - **Hints** cover the first cells of their targets with the label. They
   only label the visible screen, as it was when they came up: targets that
-  output prints later aren't labeled. Relative paths that don't start
-  with `./` or `../` (`src/app.rs`, `Cargo.toml`) are only labeled when
-  they name a file that exists in the current directory of the program in
-  the foreground. Inside a multiplexer that program is the multiplexer, so
+  output prints later aren't labeled. Relative paths that don't start with
+  `./` or `../` (`src/app.rs`, `Cargo.toml`) are only labeled when they
+  name a file that exists in the current directory of the program in the
+  foreground. Inside a multiplexer that program is the multiplexer, so
   they usually aren't labeled, and files from `ls` in a pane can't be
-  opened (Ctrl+O looks for them in the multiplexer's directory). IPv6 addresses with a zone (`%eth0`), a prefix
-  length or an IPv4 tail (`::ffff:1.2.3.4`) are only labeled in part.
-  Targets that start above the top row or end below the bottom row (a
-  long URL cut by the edge) aren't labeled. A path with a line number
-  opens in the editor in the form that editor takes, known by the
-  program's name; any other editor gets `+LINE` and no column. Hex hashes in mixed case aren't
-  matched. Bringing the labels up checks every name on the screen on the
-  file system, from the event loop (each once), as marking files does.
+  opened (Ctrl+O looks for them in the multiplexer's directory). IPv6
+  addresses with a zone (`%eth0`), a prefix length or an IPv4 tail
+  (`::ffff:1.2.3.4`) are only labeled in part. Targets that start above
+  the top row or end below the bottom row (a long URL cut by the edge)
+  aren't labeled. A path with a line number opens in the editor in the
+  form that editor takes, known by the program's name; any other editor
+  gets `+LINE` and no column. Hex hashes in mixed case aren't matched.
+  Bringing the labels up checks every name on the screen on the file
+  system, from the event loop (each once), as marking files does.
 - No `idle-inhibit`.
 - Dropped files are typed as paths, quoted for POSIX shells and fish. A
   `file://` URI's host is ignored; in a path, bytes that aren't UTF-8 are
