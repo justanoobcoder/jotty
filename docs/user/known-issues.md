@@ -119,9 +119,9 @@ nothing surprises you.
   An image cut short by CAN or SUB is shown as far as it got, where xterm
   drops it. Cutting images into pieces counts toward the 4096 placements,
   past which the oldest pieces go.
-- **OSC 52** only writes the clipboard: queries (`?`) are never answered,
-  and an empty payload doesn't clear it. A payload over 16 MiB of base64 is
-  dropped. Only the clipboard (`c`) and the primary selection (`p`, `s`)
+- **OSC 52** only writes the clipboard: queries (`?`) are never answered.
+  An empty payload clears it, but one that isn't valid base64 is ignored
+  (xterm clears then too). A payload over 16 MiB of base64 is dropped. Only the clipboard (`c`) and the primary selection (`p`, `s`)
   exist; targets naming neither (empty, `q`, cut buffers) mean the
   clipboard. Compositors only take a selection with the serial of an input
   event the window received: a write that comes before the window was
