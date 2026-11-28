@@ -416,10 +416,24 @@ fn encode_kitty(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> 
         _ => (key_number(key).or(text.map(|_| 0))?, b'u'),
     };
     let mut out = format!("\x1b[{number}");
-    if flags & ALTERNATES != 0 && types_text && mods.shift {
-        let shifted = key.keysym.key_char().map(u32::from);
-        if let Some(shifted) = shifted.filter(|&c| c != number) {
-            out.push_str(&format!(":{shifted}"));
+    if flags & ALTERNATES != 0 && types_text {
+        let shifted = key
+            .keysym
+            .key_char()
+            .map(u32::from)
+            .filter(|&c| mods.shift && c != number);
+        // The key on a US layout, here the Latin letter on a Cyrillic or
+        // Greek layout's key, so Ctrl+С can be read as Ctrl+C.
+        let base = key
+            .latin
+            .and_then(Keysym::key_char)
+            .map(|c| u32::from(c.to_ascii_lowercase()))
+            .filter(|&c| c != number);
+        match (shifted, base) {
+            (Some(shifted), Some(base)) => out.push_str(&format!(":{shifted}:{base}")),
+            (Some(shifted), None) => out.push_str(&format!(":{shifted}")),
+            (None, Some(base)) => out.push_str(&format!("::{base}")),
+            (None, None) => {}
         }
     }
     let event = match key.action {
@@ -796,6 +810,34 @@ mod tests {
             press(Keysym::a, Some("\x01"), CTRL, f).unwrap(),
             "\x1b[97;5u"
         );
+    }
+
+    #[test]
+    fn alternate_keys_report_the_latin_letter_as_the_base_layout_key() {
+        let f = kitty::DISAMBIGUATE | kitty::ALTERNATES;
+        let key = |keysym, text| Key {
+            keysym,
+            base: Some(Keysym::Cyrillic_es),
+            latin: Some(Keysym::c),
+            text,
+            action: KeyAction::Press,
+        };
+        let enc = |key: &Key, mods, flags| {
+            let modes = KeyModes {
+                keyboard: flags,
+                ..KeyModes::default()
+            };
+            String::from_utf8(encode(key, mods, modes).unwrap()).unwrap()
+        };
+        let es = key(Keysym::Cyrillic_es, Some("\u{441}"));
+        assert_eq!(enc(&es, CTRL, f), "\x1b[1089::99;5u");
+        let big_es = key(Keysym::Cyrillic_ES, Some("\u{421}"));
+        assert_eq!(enc(&big_es, CTRL_SHIFT, f), "\x1b[1089:1057:99;6u");
+        // Only with the flag, and plain text stays text.
+        assert_eq!(enc(&es, CTRL, kitty::DISAMBIGUATE), "\x1b[1089;5u");
+        assert_eq!(enc(&es, NONE, f), "\u{441}");
+        let all = f | kitty::ALL_KEYS;
+        assert_eq!(enc(&es, NONE, all), "\x1b[1089::99u");
     }
 
     #[test]
