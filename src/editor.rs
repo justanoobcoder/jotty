@@ -2,7 +2,7 @@
 //! which the editor gets as its last argument in a new window, and which is
 //! removed when that window closes.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -37,6 +37,45 @@ fn from_env(visual: Option<String>, editor: Option<String>) -> Vec<OsString> {
         .into_iter()
         .find(|command| !command.is_empty())
         .unwrap_or_else(|| vec!["less".into()])
+}
+
+/// A line, and maybe a column, in a file; both start at 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Position {
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
+/// The arguments that open `path` at `position` in `program`, in the form
+/// that editor takes: `file:line:column` for Helix, Zed and Sublime Text,
+/// `-g file:line:column` for VS Code and its forks, `+line:column` for
+/// Emacs, Kakoune and micro, `+line,column` for nano, a `cursor()` call
+/// for Vim and Neovim, and `+line` for anything else.
+#[must_use]
+pub fn open_at(program: &OsStr, path: &Path, position: Position) -> Vec<OsString> {
+    let Position { line, column } = position;
+    let name = Path::new(program).file_name().unwrap_or(program);
+    let with_path = |arg: String| vec![OsString::from(arg), path.into()];
+    let suffixed = || {
+        let mut arg = path.as_os_str().to_owned();
+        arg.push(format!(":{line}"));
+        if let Some(column) = column {
+            arg.push(format!(":{column}"));
+        }
+        arg
+    };
+    match (name.to_str().unwrap_or(""), column) {
+        ("hx" | "helix" | "zed" | "zeditor" | "subl", _) => vec![suffixed()],
+        ("code" | "code-insiders" | "codium" | "cursor", _) => vec!["-g".into(), suffixed()],
+        ("vim" | "nvim" | "gvim", Some(column)) => {
+            with_path(format!("+call cursor({line}, {column})"))
+        }
+        ("emacs" | "emacsclient" | "kak" | "micro", Some(column)) => {
+            with_path(format!("+{line}:{column}"))
+        }
+        ("nano", Some(column)) => with_path(format!("+{line},{column}")),
+        _ => with_path(format!("+{line}")),
+    }
 }
 
 /// A file only its owner can read, in `$XDG_RUNTIME_DIR` (or the
@@ -119,6 +158,23 @@ mod tests {
         assert_eq!(from_env(None, some("vi")), ["vi"]);
         assert_eq!(from_env(None, some("")), ["less"]);
         assert_eq!(from_env(None, None), ["less"]);
+    }
+
+    #[test]
+    fn opens_files_at_a_position_in_each_editors_form() {
+        let at = |program: &str, column| {
+            let position = Position { line: 12, column };
+            open_at(program.as_ref(), Path::new("src/a.rs"), position)
+        };
+        assert_eq!(at("hx", Some(5)), ["src/a.rs:12:5"]);
+        assert_eq!(at("/usr/bin/hx", None), ["src/a.rs:12"]);
+        assert_eq!(at("code", Some(5)), ["-g", "src/a.rs:12:5"]);
+        assert_eq!(at("nvim", Some(5)), ["+call cursor(12, 5)", "src/a.rs"]);
+        assert_eq!(at("nvim", None), ["+12", "src/a.rs"]);
+        assert_eq!(at("emacsclient", Some(5)), ["+12:5", "src/a.rs"]);
+        assert_eq!(at("nano", Some(5)), ["+12,5", "src/a.rs"]);
+        assert_eq!(at("vi", Some(5)), ["+12", "src/a.rs"]);
+        assert_eq!(at("less", None), ["+12", "src/a.rs"]);
     }
 
     #[test]

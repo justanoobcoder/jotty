@@ -3,6 +3,10 @@ CHANGELOG
 
 ## Unreleased
 
+### Fixes
+
+- Files with a line number opened from hints now open at the right line in Helix, VS Code, Zed and Sublime Text too, and at the right column in most editors
+
 ## 2.4.0
 
 ### Features
