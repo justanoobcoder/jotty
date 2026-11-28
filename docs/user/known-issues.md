@@ -59,14 +59,14 @@ nothing surprises you.
   text, the rows below the screen that no longer fit are dropped, so that
   the cursor stays visible.
 - Mouse reporting supports X10 (`?9`), normal (`?1000`), button-motion
-  (`?1002`) and any-motion (`?1003`) tracking in the legacy, SGR
-  (`?1006`), urxvt (`?1015`) and SGR pixel (`?1016`) encodings. Not
-  supported: the UTF-8 encoding (`?1005`) and highlight tracking
-  (`?1001`). Pixel positions count from the top-left corner of the text,
-  inside the padding, in the same pixels as the cell size reports
-  (`CSI 16 t`); with any-motion tracking, every pixel moved is reported.
-  In the legacy encoding, positions past column or row 223 can't be
-  reported, so those events are dropped.
+  (`?1002`) and any-motion (`?1003`) tracking in the legacy, UTF-8
+  (`?1005`), SGR (`?1006`), urxvt (`?1015`) and SGR pixel (`?1016`)
+  encodings. Not supported: highlight tracking (`?1001`). Pixel positions
+  count from the top-left corner of the text, inside the padding, in the
+  same pixels as the cell size reports (`CSI 16 t`); with any-motion
+  tracking, every pixel moved is reported.
+  Positions past column or row 223 in the legacy encoding, or 2015 in the
+  UTF-8 one, can't be reported, so those events are dropped.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
   querying jotty (DECRQSS). That query doesn't survive relays such as

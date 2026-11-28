@@ -403,6 +403,9 @@ pub enum MouseEncoding {
     /// `CSI M` and three bytes; positions stop at 223.
     #[default]
     Legacy,
+    /// `?1005`: as legacy, each value a UTF-8 character; positions stop
+    /// at 2015.
+    Utf8,
     /// `?1006`: `CSI < b ; x ; y M`, `m` for a release.
     Sgr,
     /// `?1015` (urxvt): `CSI b ; x ; y M` in decimal, offset as in legacy.
@@ -420,7 +423,8 @@ pub struct Modes {
     pub focus_events: bool,
     pub show_cursor: bool,
     pub mouse: MouseMode,
-    /// `?1006`, `?1015` or `?1016`: the encoding of pointer events.
+    /// `?1005`, `?1006`, `?1015` or `?1016`: the encoding of pointer
+    /// events.
     pub mouse_encoding: MouseEncoding,
     /// `?2026`: the program is in the middle of an update; hold drawing
     /// until it ends.
@@ -2553,8 +2557,9 @@ impl Screen {
                     self.modes.mouse = MouseMode::Off;
                 }
             }
-            1006 | 1015 | 1016 => {
+            1005 | 1006 | 1015 | 1016 => {
                 let encoding = match mode {
+                    1005 => MouseEncoding::Utf8,
                     1006 => MouseEncoding::Sgr,
                     1015 => MouseEncoding::Urxvt,
                     _ => MouseEncoding::SgrPixels,
@@ -2598,6 +2603,7 @@ impl Screen {
             1002 => m.mouse == MouseMode::ButtonMotion,
             1003 => m.mouse == MouseMode::AnyMotion,
             1004 => m.focus_events,
+            1005 => m.mouse_encoding == MouseEncoding::Utf8,
             1006 => m.mouse_encoding == MouseEncoding::Sgr,
             1015 => m.mouse_encoding == MouseEncoding::Urxvt,
             1016 => m.mouse_encoding == MouseEncoding::SgrPixels,
