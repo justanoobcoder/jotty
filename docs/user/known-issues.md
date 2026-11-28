@@ -251,7 +251,9 @@ nothing surprises you.
   a month) happen to name. At most 1000 files are marked.
 - Sweeping over files to mark them (up to 10000 names tried) and bringing
   hints up check the names on the file system on another thread, so a
-  slow network mount only delays them. Marking or opening one file,
+  slow network mount only delays them. Names that output prints meanwhile
+  aren't labeled or marked; while a check hangs (a dead mount), hints and
+  sweeps wait for it. Marking or opening one file,
   hovering a link with Ctrl and dragging the marked files still check
   them from the event loop; on a slow network mount, every window waits
   meanwhile.
