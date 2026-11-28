@@ -195,7 +195,9 @@ nothing surprises you.
   equals the cursor. A selection on the screen isn't part of the text
   being typed, and typing doesn't replace it, so an input method that
   took it for one would delete the wrong text.
-- The preedit is clipped at the end of the line rather than wrapped.
+- A preedit that doesn't fit before the end of the line is drawn further
+  left, over the text before the cursor, rather than wrapped to the next
+  line. One longer than the line shows only the part around its cursor.
 - **Password prompts are only seen in jotty's own pty.** Inside a
   multiplexer (zellij, tmux) jotty's pty is the multiplexer's, which is
   always in raw mode, so a `sudo` prompt in a pane is not reported as a

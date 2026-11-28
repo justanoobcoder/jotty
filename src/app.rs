@@ -105,7 +105,7 @@ use crate::links::{self, Detector, Link};
 use crate::notify::{self, Bus, RateLimit};
 use crate::pty::{Pty, WindowSize};
 use crate::pty_reader::PtyReader;
-use crate::renderer::{Frame, Renderer, Theme, gl, software};
+use crate::renderer::{self, Frame, Renderer, Theme, gl, software};
 use crate::search::{self, Direction};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
@@ -3672,6 +3672,12 @@ impl TermWindow {
             // The search bar is what is typed into; the IME deletes from it.
             Some(search) => Surrounding::at_end(&search.query),
             None => Surrounding::from_row(&screen.grid().rows[row], screen.input_start(), col),
+        };
+        // The preedit moves left when it doesn't fit before the line end,
+        // and the input method's window goes with it.
+        let col = match (&self.search, &self.ime.preedit) {
+            (None, Some(preedit)) => renderer::preedit_column(preedit, col, screen.cols()),
+            _ => col,
         };
         let cell = self.renderer.cell();
         let pad = self.padding();

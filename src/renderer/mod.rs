@@ -1122,7 +1122,9 @@ fn draw_search_bar(
     }
 }
 
-/// Draws the preedit at the cursor, over the grid, clipped at the line end.
+/// Draws the preedit at the cursor, over the grid. One that doesn't fit
+/// before the line end moves left until it does, covering text before the
+/// cursor; one longer than the line shows the part around its cursor.
 fn draw_preedit(
     batch: &mut Batch,
     preedit: &Preedit,
@@ -1132,33 +1134,32 @@ fn draw_preedit(
     m: CellMetrics,
     glyphs: &mut impl GlyphCache,
 ) {
-    use unicode_segmentation::UnicodeSegmentation;
-    use unicode_width::UnicodeWidthStr;
     let screen = frame.screen;
+    let cols = screen.cols();
     let (row, start) = screen.cursor();
     let (cw, ch) = (m.width as f32, m.height as f32);
     let py = frame.origin.1 as f32 + row as f32 * ch;
     let col_x = |col: usize| frame.origin.0 as f32 + col as f32 * cw;
+    let PreeditLayout {
+        parts,
+        cursor,
+        first,
+        skipped,
+    } = PreeditLayout::new(preedit, start, cols);
 
-    let mut col = start;
-    let mut cursor_col = None;
-    // By grapheme: an input method may send a letter and its tone mark apart.
-    for (i, text) in preedit.text.grapheme_indices(/* is_extended= */ true) {
-        if preedit
-            .cursor
-            .is_some_and(|(begin, _)| (i..i + text.len()).contains(&begin))
-        {
-            cursor_col = Some(col);
-        }
-        let width = text.width().min(2);
-        if width == 0 {
+    // Opaque: the grid text under the preedit would show through, as in
+    // the first cell when the wide character on it was left out.
+    if skipped > 0 && cols > 0 {
+        batch.rect(col_x(0), py, cw, ch, theme.background);
+    }
+    for (text, width, offset) in parts {
+        let Some(col) = (first + offset).checked_sub(skipped) else {
+            continue;
+        };
+        if col + width > cols {
             continue;
         }
-        if col + width > screen.cols() {
-            break;
-        }
         let w = cw * width as f32;
-        // Opaque: the grid text under the preedit would show through.
         batch.rect(col_x(col), py, w, ch, theme.background);
         let mut chars = text.chars();
         let glyph = match (chars.next(), chars.next()) {
@@ -1175,17 +1176,79 @@ fn draw_preedit(
             m.stroke as f32,
             theme.foreground,
         );
-        col += width;
     }
-    if preedit
-        .cursor
-        .is_some_and(|(begin, _)| begin >= preedit.text.len())
+    if let Some(col) = cursor
+        .and_then(|c| (first + c).checked_sub(skipped))
+        .filter(|&c| c < cols)
     {
-        cursor_col = Some(col);
-    }
-    if let Some(col) = cursor_col.filter(|&c| c < screen.cols()) {
         let beam = (m.stroke as f32 * 2.0).max(1.0);
         batch.rect(col_x(col), py, beam, ch, cursor_color);
+    }
+}
+
+/// The column a preedit starts in when the cursor is at `start` on a row
+/// of `cols` cells (see [`draw_preedit`]).
+#[must_use]
+pub fn preedit_column(preedit: &Preedit, start: usize, cols: usize) -> usize {
+    PreeditLayout::new(preedit, start, cols).first
+}
+
+/// Where a preedit goes on the cursor's row.
+struct PreeditLayout<'a> {
+    /// Its graphemes that take cells, each with its width and its offset
+    /// in cells.
+    parts: Vec<(&'a str, usize, usize)>,
+    /// The offset of its caret, if the input method sent one.
+    cursor: Option<usize>,
+    /// The column of its first cell.
+    first: usize,
+    /// How many of its cells are left out before the line start.
+    skipped: usize,
+}
+
+impl<'a> PreeditLayout<'a> {
+    fn new(preedit: &'a Preedit, start: usize, cols: usize) -> Self {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
+        // By grapheme: an input method may send a letter and its tone mark
+        // apart.
+        let mut parts = Vec::new();
+        let mut cells = 0;
+        let mut cursor = None;
+        for (i, text) in preedit.text.grapheme_indices(/* is_extended= */ true) {
+            if preedit
+                .cursor
+                .is_some_and(|(begin, _)| (i..i + text.len()).contains(&begin))
+            {
+                cursor = Some(cells);
+            }
+            let width = text.width().min(2);
+            if width > 0 {
+                parts.push((text, width, cells));
+                cells += width;
+            }
+        }
+        if preedit
+            .cursor
+            .is_some_and(|(begin, _)| begin >= preedit.text.len())
+        {
+            cursor = Some(cells);
+        }
+        // The beam after the last character takes a cell too.
+        let needed = cursor.map_or(cells, |c| cells.max(c + 1));
+        let (first, skipped) = if start + needed <= cols {
+            (start, 0)
+        } else if needed <= cols {
+            (cols - needed, 0)
+        } else {
+            (0, cursor.map_or(0, |c| (c + 1).saturating_sub(cols)))
+        };
+        PreeditLayout {
+            parts,
+            cursor,
+            first,
+            skipped,
+        }
     }
 }
 
@@ -1920,18 +1983,88 @@ mod tests {
         assert_eq!(beam.0.0, METRICS.width as f32);
     }
 
+    /// The preedit's characters drawn, in order, and the beam's column.
+    fn drawn_preedit(cols: usize, typed: &[u8], preedit: &Preedit) -> (String, Option<f32>) {
+        let mut term = Terminal::new(cols, 1, 0);
+        term.feed(typed);
+        let mut f = frame(term.screen());
+        f.preedit = Some(preedit);
+        let mut glyphs = FakeGlyphs::default();
+        let batch = build_batch(&f, &theme(), METRICS, &mut glyphs);
+        let chars = glyphs
+            .0
+            .iter()
+            .map(|&(c, _)| c)
+            .filter(|c| preedit.text.contains(*c))
+            .collect();
+        let beam = preedit.cursor.map(|_| {
+            let (x, _) = quad_at(&batch, batch.quads() - 1).0;
+            x / METRICS.width as f32
+        });
+        (chars, beam)
+    }
+
     #[test]
-    fn preedit_is_clipped_at_line_end() {
-        let mut term = Terminal::new(3, 1, 0);
-        term.feed(b"ab");
+    fn preedit_past_the_line_end_moves_left_to_fit() {
+        let preedit = Preedit {
+            text: "xyz".into(),
+            cursor: Some((3, 3)),
+        };
+        // Cursor at column 4 of 6: "xyz" and the beam after it need 4.
+        assert_eq!(
+            drawn_preedit(6, b"abcd", &preedit),
+            ("xyz".into(), Some(5.0))
+        );
         let preedit = Preedit {
             text: "xyz".into(),
             cursor: None,
         };
+        assert_eq!(drawn_preedit(3, b"ab", &preedit), ("xyz".into(), None));
+    }
+
+    #[test]
+    fn preedit_leaves_no_grid_text_where_a_wide_character_was_left_out() {
+        let mut term = Terminal::new(3, 1, 0);
+        term.feed(b"q\r");
+        let preedit = Preedit {
+            text: "a\u{65e5}b".into(),
+            cursor: Some((5, 5)),
+        };
         let mut f = frame(term.screen());
         f.preedit = Some(&preedit);
-        let mut glyphs = FakeGlyphs::default();
-        build_batch(&f, &theme(), METRICS, &mut glyphs);
-        assert_eq!(glyphs.0.last(), Some(&('x', Style::Regular)));
+        let t = theme();
+        let batch = build_batch(&f, &t, METRICS, &mut FakeGlyphs::default());
+        // Column 0 held a cell of the wide character, which is left out:
+        // the background covers the grid's "q" there.
+        let covered = (0..batch.quads())
+            .map(|i| quad_at(&batch, i))
+            .any(|(pos, color, _)| pos == (0.0, 0.0) && color == t.background.to_f32());
+        assert!(covered);
+        assert_eq!(drawn_preedit(3, b"", &preedit), ("b".into(), Some(2.0)));
+    }
+
+    #[test]
+    fn preedit_column_follows_the_drawn_preedit() {
+        let preedit = Preedit {
+            text: "xyz".into(),
+            cursor: Some((3, 3)),
+        };
+        assert_eq!(preedit_column(&preedit, 1, 10), 1);
+        assert_eq!(preedit_column(&preedit, 4, 6), 2);
+        assert_eq!(preedit_column(&preedit, 2, 3), 0);
+    }
+
+    #[test]
+    fn preedit_longer_than_the_line_shows_its_cursor() {
+        let preedit = Preedit {
+            text: "xyz".into(),
+            cursor: Some((3, 3)),
+        };
+        assert_eq!(drawn_preedit(3, b"ab", &preedit), ("yz".into(), Some(2.0)));
+        let preedit = Preedit {
+            text: "vwxyz".into(),
+            cursor: Some((1, 1)),
+        };
+        assert_eq!(drawn_preedit(3, b"", &preedit), ("vwx".into(), Some(1.0)));
     }
 }

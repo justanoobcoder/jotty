@@ -88,7 +88,11 @@ The protocol is double-buffered. `preedit_string`, `commit_string` and
    editor does the deleting.
 2. **Commit.** The UTF-8 text goes straight to the pty.
 3. **Preedit.** It replaces the current preedit, which the renderer draws
-   underlined at the cursor, with a beam cursor at the IME's caret.
+   underlined at the cursor, with a beam cursor at the IME's caret. One
+   that doesn't fit before the line end moves left until it does (with
+   the beam); one longer than the line shows the part around the caret
+   (`PreeditLayout`). The cursor rectangle sent to the input method starts
+   where the preedit does (`preedit_column`).
 
 After every frame, jotty recomputes the surrounding text and cursor
 rectangle. If either changed, it sends them (`set_surrounding_text`,
