@@ -6,6 +6,7 @@ CHANGELOG
 ### Features
 
 - Programs such as Vim can tell Ctrl+Enter, Shift+Enter, Ctrl+Tab and similar keys apart from the plain key, with xterm's `modifyOtherKeys`
+- On Cyrillic, Greek and other non-Latin keyboard layouts, programs that use the kitty keyboard protocol and ask for alternate keys can tell which Latin letter a key stands for, for shortcuts such as Ctrl+C
 
 ## 2.4.0
 

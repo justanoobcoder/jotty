@@ -170,8 +170,11 @@ nothing surprises you.
 - Ctrl combined with Enter, Tab or Backspace can't be told apart from the
   plain key in some cases, as in classic xterm, unless the program turns on
   the kitty keyboard protocol or `modifyOtherKeys`.
-- The kitty keyboard protocol reports no *base layout key* (the key's
-  meaning on a US layout) among the alternate keys, only the shifted key.
+- The kitty keyboard protocol's *base layout key* is meant to be the key's
+  meaning on a US layout. jotty reports one only for the letter keys of a
+  non-Latin layout: the Latin letter that the first configured layout with
+  one has on that key, which is the AZERTY letter with `fr,ru`. Keys of a
+  Latin layout (AZERTY, Dvorak) and punctuation keys report none.
 
 ## Input method (text-input-v3)
 
@@ -285,8 +288,6 @@ nothing surprises you.
 - OSC 8 hyperlinks open with any URI scheme on Ctrl+click, and the target
   isn't shown first. Only one that starts with `-`, which the launcher would
   take for an option, is refused.
-- Ctrl with a letter of a non-Latin layout sends the letter, as in xterm,
-  unless the program turns on the kitty keyboard protocol.
 - Saving the config reloads it by watching the file's directory, which
   jotty creates at startup if it is missing. If it can't be created, or
   is removed or replaced while jotty runs (a symlink to the whole
