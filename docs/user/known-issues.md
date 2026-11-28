@@ -304,8 +304,9 @@ nothing surprises you.
   (`org_kde_kwin_blur`) and Hyprland-specific mechanisms are not supported;
   on those compositors, use their window rules instead. The blur path has
   not been tested against a compositor that implements the protocol.
-- With transparency, the input-method preedit is drawn over a translucent
-  background, so text under it on the same row can show through faintly.
+- With transparency, the input-method preedit is drawn on an opaque
+  background, so that the text under it doesn't show through; it stands
+  out from the translucent window.
 - Every frame rebuilds the whole screen's quads. The CPU renderer then
   repaints and damages only the rows that changed, so typing is cheap, but
   output that scrolls the whole screen repaints all of it; on a large
