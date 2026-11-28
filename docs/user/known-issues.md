@@ -214,8 +214,8 @@ nothing surprises you.
   of them.
 - `--single-instance` leaves its lock file in `$XDG_RUNTIME_DIR` (removing
   it would race with a jotty starting at the same time), and a jotty that
-  starts while the serving one is stalled waits on the lock instead of
-  opening a window of its own.
+  starts while the serving one is stalled waits 5 seconds for its answer
+  before opening a window of its own.
 - With `--single-instance`, the jotty that hands its window over exits at
   once: it doesn't wait for the window, and its exit status isn't the
   program's. Run it without single instance to wait (`jotty -e cmd` in a
