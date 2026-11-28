@@ -74,7 +74,8 @@ pub fn encode(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> {
         }
         _ => key.text,
     };
-    if let Some(other) = OtherKey::new(key, mods)
+    if modes.modify_other_keys != 0
+        && let Some(other) = OtherKey::new(key, mods)
         && other.is_modified(modes.modify_other_keys, mods)
     {
         let (m, code) = (modifier_param(mods), other.code());
@@ -1024,6 +1025,9 @@ mod tests {
         assert_eq!(enc(Keysym::Escape, None, CTRL), "\x1b");
         assert_eq!(enc(Keysym::x, Some("x"), ALT), "\x1bx");
         assert_eq!(enc(Keysym::Return, Some("\r"), CTRL_ALT), "\x1b\r");
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(enc(Keysym::x, Some("x"), logo), "x");
+        assert_eq!(enc(Keysym::space, Some(" "), CTRL_SHIFT), "\0");
         // Cursor, function and keypad keys keep their own encoding.
         assert_eq!(enc(Keysym::Up, None, CTRL), "\x1b[1;5A");
         assert_eq!(enc(Keysym::KP_1, Some("1"), CTRL), "1");
@@ -1041,6 +1045,20 @@ mod tests {
         assert_eq!(enc(Keysym::BackSpace, None, ALT), "\x1b[27;3;127~");
         assert_eq!(enc(Keysym::BackSpace, None, CTRL), "\x08");
         assert_eq!(enc(Keysym::ISO_Left_Tab, None, SHIFT), "\x1b[Z");
+        assert_eq!(enc(Keysym::BackSpace, None, SHIFT), "\x1b[27;2;127~");
+        assert_eq!(enc(Keysym::Tab, Some("\t"), CTRL_SHIFT), "\x1b[27;6;9~");
+        let logo = Modifiers { logo: true, ..NONE };
+        assert_eq!(enc(Keysym::x, Some("x"), logo), "\x1b[27;9;120~");
+        // Caps Lock shows in the character, and neither lock is a modifier.
+        let locks = Modifiers {
+            caps_lock: true,
+            num_lock: true,
+            ..CTRL
+        };
+        assert_eq!(enc(Keysym::A, Some("\x01"), locks), "\x1b[27;5;65~");
+        // Keypad keys keep their own encoding.
+        assert_eq!(enc(Keysym::KP_Enter, Some("\r"), CTRL), "\r");
+        assert_eq!(enc(Keysym::KP_1, Some("1"), CTRL), "1");
         // Shift alone shows in the character.
         assert_eq!(enc(Keysym::A, Some("A"), SHIFT), "A");
         assert_eq!(enc(Keysym::a, Some("a"), NONE), "a");
@@ -1065,6 +1083,19 @@ mod tests {
         assert_eq!(encode(&key, CTRL_SHIFT, modes).unwrap(), b"\x1b[27;6;67~");
         // Without Ctrl, the letter itself.
         assert_eq!(encode(&key, ALT, modes).unwrap(), b"\x1b[27;3;1057~");
+        // Level 1 encodes Ctrl+Shift+letter, not Ctrl+letter.
+        let level_1 = KeyModes {
+            modify_other_keys: 1,
+            ..modes
+        };
+        assert_eq!(encode(&key, CTRL_SHIFT, level_1).unwrap(), b"\x1b[27;6;67~");
+        key.keysym = Keysym::Cyrillic_es;
+        assert_eq!(encode(&key, CTRL, level_1).unwrap(), b"\x03");
+    }
+
+    #[test]
+    fn unknown_modify_other_keys_levels_change_nothing() {
+        assert_eq!(other(3, Keysym::Return, Some("\r"), CTRL), "\r");
     }
 
     #[test]
