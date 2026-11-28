@@ -446,6 +446,12 @@ pub struct TermWindow {
     /// and the output read after it, which waits, and the pty source with
     /// it.
     paused_output: Option<(u64, Vec<u8>)>,
+    /// What the file system said of the paths hints or file marks asked
+    /// about, looked up off the event loop (see [`TermWindow::look_up`]).
+    fs_lookups: HashMap<PathBuf, Option<FileKind>>,
+    /// The lookup job hints or file marks wait for, and which.
+    fs_wait: Option<(u64, FsWait)>,
+    fs_jobs: u64,
     /// The number of the last image decoding job.
     decode_jobs: u64,
     /// The loop source writing what the pty couldn't take yet, if any.
@@ -872,6 +878,9 @@ impl TermWindow {
             pty_reader,
             pty_output: Vec::new(),
             paused_output: None,
+            fs_lookups: HashMap::new(),
+            fs_wait: None,
+            fs_jobs: 0,
             decode_jobs: 0,
             pty_writer: None,
             size,
@@ -1885,28 +1894,18 @@ impl TermWindow {
 
     /// Labels the links and other useful text on the screen, for
     /// [`TermWindow::hints_key`] to pick one; a notice says when there is
-    /// none.
-    fn start_hints(&mut self, shared: &Shared) {
+    /// none. The names on the screen are checked on the file system off
+    /// the event loop first, so the labels come up once that is done.
+    fn start_hints(&mut self, shared: &Shared, lookup: Lookup) {
+        if lookup == Lookup::Gather {
+            self.fs_lookups.clear();
+        }
         let cwd = OnceCell::new();
-        // Whether each path checked is a regular file, or `None` when it
-        // doesn't exist: the same name is often on the screen many times,
-        // and checking touches the file system from the event loop.
-        let checked: RefCell<HashMap<PathBuf, Option<bool>>> = RefCell::default();
-        let check = |text: &str| -> Option<(PathBuf, bool)> {
-            let path = expand_home(text)?;
-            let path = if path.is_relative() {
-                cwd.get_or_init(|| self.pty.foreground_cwd())
-                    .as_ref()?
-                    .join(path)
-            } else {
-                path
-            };
-            let path: PathBuf = path.components().collect();
-            let is_file = *checked
-                .borrow_mut()
-                .entry(path.clone())
-                .or_insert_with_key(|p| std::fs::metadata(p).ok().map(|m| m.is_file()));
-            Some((path, is_file?))
+        let wanted = RefCell::default();
+        let check = |text: &str| -> Option<(PathBuf, FileKind)> {
+            let path = self.full_path(text, &cwd)?;
+            let kind = self.looked_up(&path, &wanted)?;
+            Some((path, kind))
         };
         let targets = hints::find(
             self.term.screen(),
@@ -1914,11 +1913,16 @@ impl TermWindow {
             &shared.hint_patterns,
             |text| {
                 check(text)
-                    .filter(|&(_, is_file)| is_file)
+                    .filter(|&(_, kind)| kind == FileKind::File)
                     .map(|(path, _)| path.to_string_lossy().into_owned())
             },
             |name| check(name).is_some(),
         );
+        let wanted = wanted.into_inner();
+        if lookup == Lookup::Gather && !wanted.is_empty() {
+            return self.look_up(shared, wanted, FsWait::Hints);
+        }
+        self.fs_lookups.clear();
         self.hints = Hints::new(targets, &self.config.hints.alphabet);
         self.selection = None;
         if self.hints.is_none() {
@@ -2315,7 +2319,7 @@ impl TermWindow {
                     self.open_in_editor(shared, text);
                 }
             }
-            Action::Hints => self.start_hints(shared),
+            Action::Hints => self.start_hints(shared, Lookup::Gather),
         }
         if self.term.screen_mut().take_dirty() {
             self.request_redraw();
@@ -2523,6 +2527,15 @@ impl TermWindow {
     /// a directory. A relative name is taken from the current directory of
     /// the program in the foreground, which `cwd` keeps once asked for.
     fn resolve_name(&self, text: &str, cwd: &OnceCell<Option<PathBuf>>) -> Option<(PathBuf, bool)> {
+        let path = self.full_path(text, cwd)?;
+        let is_dir = std::fs::metadata(&path).ok()?.is_dir();
+        Some((path, is_dir))
+    }
+
+    /// The path that `text` names, relative names taken from the current
+    /// directory of the program in the foreground, which `cwd` keeps once
+    /// asked for.
+    fn full_path(&self, text: &str, cwd: &OnceCell<Option<PathBuf>>) -> Option<PathBuf> {
         let path = expand_home(text)?;
         let path = if path.is_relative() {
             cwd.get_or_init(|| self.pty.foreground_cwd())
@@ -2533,14 +2546,101 @@ impl TermWindow {
         };
         // Without `.` components or a trailing `/`, which some
         // applications don't take in a URI.
-        let path: PathBuf = path.components().collect();
-        let is_dir = std::fs::metadata(&path).ok()?.is_dir();
-        Some((path, is_dir))
+        Some(path.components().collect())
+    }
+
+    /// What `path` is, from the lookups done for the request under way;
+    /// `None` when it doesn't exist or wasn't looked up, in which case it
+    /// goes into `wanted`.
+    fn looked_up(&self, path: &Path, wanted: &RefCell<HashSet<PathBuf>>) -> Option<FileKind> {
+        match self.fs_lookups.get(path) {
+            Some(&kind) => kind,
+            None => {
+                wanted.borrow_mut().insert(path.to_owned());
+                None
+            }
+        }
+    }
+
+    /// Looks `paths` up on the file system off the event loop, as a slow
+    /// network mount would stall every window, then goes on with `wait`
+    /// (see [`TermWindow::fs_looked_up`]). A newer request replaces it.
+    fn look_up(&mut self, shared: &Shared, paths: HashSet<PathBuf>, wait: FsWait) {
+        self.fs_jobs += 1;
+        let job = self.fs_jobs;
+        self.fs_wait = Some((job, wait));
+        if let Err(paths) = self.look_up_elsewhere(job, paths) {
+            self.fs_looked_up(shared, job, look_up_paths(paths));
+        }
+    }
+
+    /// Starts lookup job `job` on another thread, or gives `paths` back
+    /// if it can't.
+    fn look_up_elsewhere(
+        &mut self,
+        job: u64,
+        paths: HashSet<PathBuf>,
+    ) -> Result<(), HashSet<PathBuf>> {
+        let (sender, receiver) = channel::channel();
+        let id = self.id;
+        // The source goes away by itself once the thread drops the sender.
+        let inserted = self
+            .loop_handle
+            .insert_source(receiver, move |event, _, app| {
+                if let channel::Event::Msg(lookups) = event
+                    && let Some((shared, window)) = app.split(id)
+                {
+                    window.fs_looked_up(shared, job, lookups);
+                }
+            });
+        if let Err(e) = inserted {
+            log::warn!("cannot watch the file system lookups: {e}");
+            return Err(paths);
+        }
+        // Sent once the thread runs, so that they come back if it doesn't.
+        let (job_sender, jobs) = mpsc::channel::<HashSet<PathBuf>>();
+        let spawned = std::thread::Builder::new()
+            .name("fs-lookup".into())
+            .spawn(move || {
+                if let Ok(paths) = jobs.recv() {
+                    // The window may be gone by now, and that's fine.
+                    let _ = sender.send(look_up_paths(paths));
+                }
+            });
+        if let Err(e) = spawned {
+            log::warn!("cannot look the files up on another thread: {e}");
+            return Err(paths);
+        }
+        job_sender
+            .send(paths)
+            .map_err(|mpsc::SendError(paths)| paths)
+    }
+
+    /// Lookup job `job` is done: goes on with what waited for it, which
+    /// takes paths it still lacks as missing.
+    fn fs_looked_up(
+        &mut self,
+        shared: &Shared,
+        job: u64,
+        lookups: HashMap<PathBuf, Option<FileKind>>,
+    ) {
+        // A stale job, replaced by a newer request.
+        let Some((_, wait)) = self.fs_wait.take_if(|(waiting, _)| *waiting == job) else {
+            return;
+        };
+        self.fs_lookups.extend(lookups);
+        match wait {
+            FsWait::Hints => self.start_hints(shared, Lookup::Final),
+            FsWait::Marks { start, end } => {
+                self.mark_files(shared, start, end, Lookup::Final);
+                self.request_redraw();
+            }
+        }
     }
 
     /// Marks the file or directory at `start` (or unmarks it), or, when the
     /// pointer moved to `end`, every one named in between.
-    fn mark_files(&mut self, start: Point, end: Point) {
+    fn mark_files(&mut self, shared: &Shared, start: Point, end: Point, lookup: Lookup) {
         if start == end {
             // A mark is unmarked even when its file is gone.
             if self.file_marks.remove_at(start) {
@@ -2555,14 +2655,29 @@ impl TermWindow {
             }
             return;
         }
+        // A sweep may name thousands of files: they are looked up off the
+        // event loop first.
+        if lookup == Lookup::Gather {
+            self.fs_lookups.clear();
+        }
         let cwd = OnceCell::new();
+        let wanted = RefCell::default();
         let found = links::paths_in(
             self.term.screen(),
             start.min(end),
             start.max(end),
             MAX_FILE_MARKS.saturating_sub(self.file_marks.len()),
-            |text| self.resolve_name(text, &cwd),
+            |text| {
+                let path = self.full_path(text, &cwd)?;
+                let kind = self.looked_up(&path, &wanted)?;
+                Some((path, kind == FileKind::Dir))
+            },
         );
+        let wanted = wanted.into_inner();
+        if lookup == Lookup::Gather && !wanted.is_empty() {
+            return self.look_up(shared, wanted, FsWait::Marks { start, end });
+        }
+        self.fs_lookups.clear();
         for found in found {
             self.file_marks.add(FileMark {
                 start: found.start,
@@ -4722,12 +4837,62 @@ impl TermWindow {
                 let start = self.mark_sweep.take().expect("checked by the match guard");
                 let end = self.point_at(event.position);
                 self.selection = None;
-                self.mark_files(start, end);
+                self.mark_files(shared, start, end, Lookup::Gather);
                 self.request_redraw();
             }
             _ => {}
         }
     }
+}
+
+/// What a path on the file system is, as far as hints and file marks
+/// care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    File,
+    Dir,
+    /// A socket, a device or a pipe.
+    Other,
+}
+
+/// What waits for file system lookups.
+#[derive(Debug, Clone, Copy)]
+enum FsWait {
+    Hints,
+    /// A sweep from `start` to `end` that marks files.
+    Marks {
+        start: Point,
+        end: Point,
+    },
+}
+
+/// How hints and file marks treat a path that wasn't looked up yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    /// Gather it, to look it up off the event loop and start again.
+    Gather,
+    /// Take it as missing: the lookups are done.
+    Final,
+}
+
+/// What each of `paths` is on the file system, `None` for one that
+/// doesn't exist; this may block on a slow mount.
+fn look_up_paths(paths: HashSet<PathBuf>) -> HashMap<PathBuf, Option<FileKind>> {
+    paths
+        .into_iter()
+        .map(|path| {
+            let kind = std::fs::metadata(&path).ok().map(|m| {
+                if m.is_file() {
+                    FileKind::File
+                } else if m.is_dir() {
+                    FileKind::Dir
+                } else {
+                    FileKind::Other
+                }
+            });
+            (path, kind)
+        })
+        .collect()
 }
 
 /// Calls `apply` with a region covering any surface size; compositors clip
