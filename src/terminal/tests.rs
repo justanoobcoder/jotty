@@ -2338,6 +2338,22 @@ fn empty_osc_52_payloads_clear_the_selections() {
         t.screen_mut().take_clipboard_write(),
         clipboard_write("", true, true)
     );
+    t.feed(b"\x1b]52;p;\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", false, true)
+    );
+    // The last write in one read wins, a clear like any other.
+    t.feed(b"\x1b]52;c;b25l\x07\x1b]52;c;\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("", true, false)
+    );
+    t.feed(b"\x1b]52;c;\x07\x1b]52;c;b25l\x07");
+    assert_eq!(
+        t.screen_mut().take_clipboard_write(),
+        clipboard_write("one", true, false)
+    );
 }
 
 #[test]

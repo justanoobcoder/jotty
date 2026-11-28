@@ -2971,9 +2971,8 @@ impl TermWindow {
     }
 
     /// Puts the text a program sent (OSC 52) on the clipboard or the
-    /// primary selection. Only the clipboard is shown: it is what pasting
-    /// elsewhere takes.
-    /// An empty text clears it.
+    /// primary selection, or clears it for an empty text. Only the
+    /// clipboard is shown: it is what pasting elsewhere takes.
     fn write_clipboard(&mut self, shared: &mut Shared, write: ClipboardWrite) {
         match write.clipboard {
             Some(text) if text.is_empty() => {
