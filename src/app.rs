@@ -513,6 +513,10 @@ pub struct TermWindow {
     /// The last path checked for a hovered link, with its working
     /// directory and what it resolved to; checking touches the file system.
     resolved_path: Option<ResolvedPath>,
+    /// Whether a path for a hovered link is being checked, off the event
+    /// loop. There is one check at most, as one stuck on a dead mount
+    /// never returns.
+    hover_busy: bool,
     /// Whether the compositor was asked for attention since the window
     /// was last focused: once is enough, and a bell per byte isn't.
     attention_requested: bool,
@@ -916,6 +920,7 @@ impl TermWindow {
             hints: None,
             hovered_link: None,
             resolved_path: None,
+            hover_busy: false,
             attention_requested: false,
             hover_cell: None,
             last_link_click: None,
@@ -1488,16 +1493,23 @@ impl TermWindow {
                     self.shift_mark = None;
                 }
             }
-            // A sweep waiting for lookups follows its text too.
-            let mut sweep_gone = false;
-            if let Some((_, FsWait::Marks { start, end })) = &mut self.fs_wait {
-                start.line -= delta;
-                end.line -= delta;
-                sweep_gone = !same_buffer
-                    || screen.row_at(start.line).is_none()
-                    || screen.row_at(end.line).is_none();
+            // A sweep or drag waiting for lookups follows its text too.
+            let mut text_gone = false;
+            match &mut self.fs_wait {
+                Some((_, FsWait::Marks { start, end })) => {
+                    start.line -= delta;
+                    end.line -= delta;
+                    text_gone = !same_buffer
+                        || screen.row_at(start.line).is_none()
+                        || screen.row_at(end.line).is_none();
+                }
+                Some((_, FsWait::Drag { point, .. })) => {
+                    point.line -= delta;
+                    text_gone = !same_buffer || screen.row_at(point.line).is_none();
+                }
+                Some((_, FsWait::Hints | FsWait::HintAction { .. })) | None => {}
             }
-            if sweep_gone {
+            if text_gone {
                 self.fs_wait = None;
             }
             // The start of a Ctrl+right sweep follows its text, as the
@@ -1975,7 +1987,9 @@ impl TermWindow {
             .and_then(|k| k.key_char())
             .map(|c| c.to_ascii_lowercase());
         match event.keysym {
-            Keysym::Return | Keysym::KP_Enter => self.hint_action(shared, HintAction::Default),
+            Keysym::Return | Keysym::KP_Enter => {
+                self.hint_action(shared, HintAction::Default, Lookup::Gather)
+            }
             Keysym::BackSpace => {
                 if let Some(hints) = &mut self.hints {
                     hints.backspace();
@@ -1983,9 +1997,9 @@ impl TermWindow {
                 self.show_hint_pick(shared);
             }
             _ if mods.ctrl && !mods.alt && !mods.logo => match letter {
-                Some('c') => self.hint_action(shared, HintAction::Copy),
-                Some('o') => self.hint_action(shared, HintAction::Open),
-                Some('i') => self.hint_action(shared, HintAction::Insert),
+                Some('c') => self.hint_action(shared, HintAction::Copy, Lookup::Gather),
+                Some('o') => self.hint_action(shared, HintAction::Open, Lookup::Gather),
+                Some('i') => self.hint_action(shared, HintAction::Insert, Lookup::Gather),
                 _ => {}
             },
             _ if !mods.ctrl && !mods.alt && !mods.logo => {
@@ -2022,24 +2036,42 @@ impl TermWindow {
     /// leaves hints. Besides links, an existing file or directory that the
     /// target names opens with `url.launcher`; opening anything else says
     /// it can't instead.
-    fn hint_action(&mut self, shared: &mut Shared, action: HintAction) {
+    fn hint_action(&mut self, shared: &mut Shared, action: HintAction, lookup: Lookup) {
         let Some(target) = self.hints.as_ref().and_then(Hints::chosen).cloned() else {
             return;
         };
+        // Checked now, not when the labels came up: the file may be gone.
+        // Like the labels, off the event loop.
+        let cwd = OnceCell::new();
+        let wanted = RefCell::default();
+        let resolve = |text: &str| -> Option<(PathBuf, FileKind)> {
+            let path = self.full_path(text, &cwd)?;
+            let kind = self.looked_up(&path, &wanted)?;
+            Some((path, kind))
+        };
+        let opens = matches!(action, HintAction::Open | HintAction::Default);
+        let (at_line, file) = if opens && target.link.is_none() {
+            let at_line = hints::split_line(&target.text)
+                .and_then(|(name, position)| Some((resolve(name)?, position)))
+                .filter(|((_, kind), _)| *kind != FileKind::Dir);
+            (at_line, resolve(&target.text))
+        } else {
+            (None, None)
+        };
+        let wanted = wanted.into_inner();
+        if lookup == Lookup::Gather && !wanted.is_empty() {
+            let text = target.text.clone();
+            return self.look_up(shared, wanted, FsWait::HintAction { action, text });
+        }
+        self.fs_lookups.clear();
         // A file with a line number opens in the editor, at the line.
-        if matches!(action, HintAction::Open | HintAction::Default)
-            && target.link.is_none()
-            && let Some((name, position)) = hints::split_line(&target.text)
-            && let Some((path, /* is_dir= */ false)) = self.resolve_name(name, &OnceCell::new())
-        {
+        if let Some(((path, _), position)) = at_line {
             self.end_hints();
             return self.open_file_in_editor(shared, &path, position);
         }
-        // Checked now, not when the labels came up: the file may be gone.
         let link = match action {
             HintAction::Open | HintAction::Default => target.link.clone().or_else(|| {
-                let (path, _) = self.resolve_name(&target.text, &OnceCell::new())?;
-                Some(Link {
+                file.map(|(path, _)| Link {
                     start: target.start,
                     end: target.end,
                     target: path.to_string_lossy().into_owned(),
@@ -2489,13 +2521,16 @@ impl TermWindow {
     /// Underlines the link under the pointer while Ctrl is held, and shows
     /// a hand pointer over it.
     fn update_hovered_link(&mut self, shared: &mut Shared) {
+        let mut wanted = None;
         let link = if shared.modifiers.ctrl && self.pointer_inside && !self.reporting_mouse(shared)
         {
             let cwd = OnceCell::new();
             // Checking a path touches the file system, which may be slow
-            // (a network mount): the same path in the same directory is
-            // checked once, not on every pointer move and pty read.
-            let cache = RefCell::new(self.resolved_path.take());
+            // (a network mount): it is checked off the event loop, and the
+            // same path in the same directory once, not on every pointer
+            // move and pty read. Until the answer comes, a path is no link
+            // (or what it was when last checked).
+            let wanted_cell = RefCell::new(None);
             let resolve = |text: &str| {
                 let path = expand_home(text)?;
                 let dir = if path.is_relative() {
@@ -2503,63 +2538,89 @@ impl TermWindow {
                 } else {
                     None
                 };
-                if let Some(cached) = &*cache.borrow()
-                    && cached.text == text
-                    && cached.dir == dir
-                    && cached.checked.elapsed() < RESOLVED_PATH_TTL
-                {
-                    return cached.file.clone();
+                let cached = self
+                    .resolved_path
+                    .as_ref()
+                    .filter(|cached| cached.text == text && cached.dir == dir);
+                if cached.is_none_or(|cached| cached.checked.elapsed() >= RESOLVED_PATH_TTL) {
+                    let full = dir.as_ref().map_or(path.clone(), |dir| dir.join(&path));
+                    *wanted_cell.borrow_mut() = Some((text.to_owned(), dir, full));
                 }
-                let full = dir.as_ref().map_or(path.clone(), |dir| dir.join(&path));
-                let file = full.is_file().then(|| full.to_string_lossy().into_owned());
-                *cache.borrow_mut() = Some(ResolvedPath {
-                    text: text.to_owned(),
-                    dir,
-                    file: file.clone(),
-                    checked: Instant::now(),
-                });
-                file
+                cached.and_then(|cached| cached.file.clone())
             };
             let link =
                 shared
                     .links
                     .link_at(self.term.screen(), self.point_at(self.pointer_pos), resolve);
-            self.resolved_path = cache.into_inner();
+            wanted = wanted_cell.into_inner();
             link
         } else {
             self.resolved_path = None;
             None
         };
-        if link == self.hovered_link {
+        if link != self.hovered_link {
+            self.hovered_link = link;
+            // A hidden pointer gets the new shape when it shows again.
+            if !self.pointer_hidden
+                && let Some(pointer) = &shared.pointer
+                && let Err(e) = pointer.set_cursor(&shared.conn, self.text_cursor())
+            {
+                log::debug!("cannot set cursor: {e}");
+            }
+            self.request_redraw();
+        }
+        // Last: without a thread, the answer comes at once and looks for
+        // the link again, which this call mustn't overwrite.
+        if let Some((text, dir, full)) = wanted {
+            self.look_up_hovered(shared, text, dir, full);
+        }
+    }
+
+    /// Checks `full`, the path a hovered link may name (`text` in `dir`),
+    /// off the event loop, then looks for the link again with the answer.
+    /// While an older check runs, this one waits: the link is looked for
+    /// again once that one answers.
+    fn look_up_hovered(
+        &mut self,
+        shared: &mut Shared,
+        text: String,
+        dir: Option<PathBuf>,
+        full: PathBuf,
+    ) {
+        if self.hover_busy {
             return;
         }
-        self.hovered_link = link;
-        // A hidden pointer gets the new shape when it shows again.
-        if !self.pointer_hidden
-            && let Some(pointer) = &shared.pointer
-            && let Err(e) = pointer.set_cursor(&shared.conn, self.text_cursor())
-        {
-            log::debug!("cannot set cursor: {e}");
-        }
-        self.request_redraw();
+        // Answered on this thread if no other can be started, which makes
+        // it free again.
+        self.hover_busy = true;
+        let paths = HashSet::from([full.clone()]);
+        self.look_up_elsewhere(shared, paths, move |window, shared, lookups| {
+            let file = lookups.get(&full) == Some(&Some(FileKind::File));
+            window.hover_busy = false;
+            window.resolved_path = Some(ResolvedPath {
+                text,
+                dir,
+                file: file.then(|| full.to_string_lossy().into_owned()),
+                checked: Instant::now(),
+            });
+            window.update_hovered_link(shared);
+        });
     }
 
-    /// The existing file or directory named at `point`, and whether it is
-    /// a directory; see [`TermWindow::resolve_name`].
-    fn path_at(&self, point: Point) -> Option<links::Found<(PathBuf, bool)>> {
+    /// The file or directory named at `point`, and what it is, from the
+    /// lookups done for the request under way; names not looked up yet go
+    /// into `wanted` (see [`TermWindow::looked_up`]).
+    fn path_at(
+        &self,
+        point: Point,
+        wanted: &RefCell<HashSet<PathBuf>>,
+    ) -> Option<links::Found<(PathBuf, FileKind)>> {
         let cwd = OnceCell::new();
         links::path_at(self.term.screen(), point, |text| {
-            self.resolve_name(text, &cwd)
+            let path = self.full_path(text, &cwd)?;
+            let kind = self.looked_up(&path, wanted)?;
+            Some((path, kind))
         })
-    }
-
-    /// The existing file or directory that `text` names, and whether it is
-    /// a directory. A relative name is taken from the current directory of
-    /// the program in the foreground, which `cwd` keeps once asked for.
-    fn resolve_name(&self, text: &str, cwd: &OnceCell<Option<PathBuf>>) -> Option<(PathBuf, bool)> {
-        let path = self.full_path(text, cwd)?;
-        let is_dir = std::fs::metadata(&path).ok()?.is_dir();
-        Some((path, is_dir))
     }
 
     /// The path that `text` names, relative names taken from the current
@@ -2605,10 +2666,12 @@ impl TermWindow {
             self.show_notice("Still checking files".into());
             return;
         }
-        match self.look_up_elsewhere(job, paths) {
-            Ok(()) => self.fs_busy = true,
-            Err(paths) => self.fs_looked_up(shared, job, look_up_paths(paths)),
-        }
+        // Answered on this thread if no other can be started, which makes
+        // it free again.
+        self.fs_busy = true;
+        self.look_up_elsewhere(shared, paths, move |window, shared, lookups| {
+            window.fs_looked_up(shared, job, lookups);
+        });
     }
 
     /// Drops the request waiting for file system lookups, whose text is
@@ -2617,42 +2680,15 @@ impl TermWindow {
         self.fs_wait = None;
     }
 
-    /// Starts lookup job `job` on another thread, or gives `paths` back
-    /// if it can't.
-    fn look_up_elsewhere(
-        &mut self,
-        job: u64,
-        paths: HashSet<PathBuf>,
-    ) -> Result<(), HashSet<PathBuf>> {
+    /// Looks `paths` up on another thread, then calls `done` with the
+    /// answers; on this one if no thread can be started.
+    fn look_up_elsewhere<F>(&mut self, shared: &mut Shared, paths: HashSet<PathBuf>, done: F)
+    where
+        F: FnOnce(&mut TermWindow, &mut Shared, HashMap<PathBuf, Option<FileKind>>) + 'static,
+    {
         let (sender, receiver) = channel::channel();
-        let id = self.id;
-        // The source goes away by itself once the thread drops the sender.
-        // If the thread dies without answers (a panic), the request goes
-        // on without them rather than leaving the window busy forever.
-        let mut answered = false;
-        let inserted = self
-            .loop_handle
-            .insert_source(receiver, move |event, _, app| {
-                let lookups = match event {
-                    channel::Event::Msg(lookups) => {
-                        answered = true;
-                        lookups
-                    }
-                    channel::Event::Closed if !answered => {
-                        log::warn!("the file system lookups stopped without a result");
-                        HashMap::new()
-                    }
-                    channel::Event::Closed => return,
-                };
-                if let Some((shared, window)) = app.split(id) {
-                    window.fs_looked_up(shared, job, lookups);
-                }
-            });
-        if let Err(e) = inserted {
-            log::warn!("cannot watch the file system lookups: {e}");
-            return Err(paths);
-        }
-        // Sent once the thread runs, so that they come back if it doesn't.
+        // Sent once the answers are watched for, so that they come back
+        // if that fails.
         let (job_sender, jobs) = mpsc::channel::<HashSet<PathBuf>>();
         let spawned = std::thread::Builder::new()
             .name("fs-lookup".into())
@@ -2664,11 +2700,43 @@ impl TermWindow {
             });
         if let Err(e) = spawned {
             log::warn!("cannot look the files up on another thread: {e}");
-            return Err(paths);
+            return done(self, shared, look_up_paths(paths));
         }
-        job_sender
-            .send(paths)
-            .map_err(|mpsc::SendError(paths)| paths)
+        let id = self.id;
+        // The source goes away by itself once the thread drops the sender.
+        // If the thread dies without answers (a panic), the request goes
+        // on without them rather than leaving the window busy forever.
+        let done = Rc::new(RefCell::new(Some(done)));
+        let answer = Rc::clone(&done);
+        let inserted = self
+            .loop_handle
+            .insert_source(receiver, move |event, _, app| {
+                let Some(done) = answer.borrow_mut().take() else {
+                    return;
+                };
+                let lookups = match event {
+                    channel::Event::Msg(lookups) => lookups,
+                    channel::Event::Closed => {
+                        log::warn!("the file system lookups stopped without a result");
+                        HashMap::new()
+                    }
+                };
+                if let Some((shared, window)) = app.split(id) {
+                    done(window, shared, lookups);
+                }
+            });
+        if let Err(e) = inserted {
+            // Dropping the job sender ends the thread.
+            log::warn!("cannot watch the file system lookups: {e}");
+            let done = done
+                .borrow_mut()
+                .take()
+                .expect("never watched, so not called");
+            return done(self, shared, look_up_paths(paths));
+        }
+        // The thread waits for this, so it can't be gone; if it were, the
+        // source would go on without answers.
+        let _ = job_sender.send(paths);
     }
 
     /// Lookup job `job` is done: goes on with what waited for it, which
@@ -2697,6 +2765,15 @@ impl TermWindow {
                 self.fs_lookups.clear();
             }
             FsWait::Hints => self.start_hints(shared, lookup),
+            FsWait::HintAction { action, text } => {
+                let chosen = self.hints.as_ref().and_then(Hints::chosen);
+                if chosen.is_some_and(|target| target.text == text) {
+                    self.hint_action(shared, action, lookup);
+                } else {
+                    self.fs_lookups.clear();
+                }
+            }
+            FsWait::Drag { point, serial } => self.drag_from(shared, point, serial, lookup),
             FsWait::Marks { start, end } => {
                 self.mark_files(shared, start, end, lookup);
                 self.request_redraw();
@@ -2710,9 +2787,17 @@ impl TermWindow {
         if start == end {
             // A mark is unmarked even when its file is gone.
             if self.file_marks.remove_at(start) {
+                self.fs_lookups.clear();
                 return;
             }
-            if let Some(found) = self.path_at(start) {
+            let wanted = RefCell::default();
+            let found = self.path_at(start, &wanted);
+            let wanted = wanted.into_inner();
+            if lookup == Lookup::Gather && !wanted.is_empty() {
+                return self.look_up(shared, wanted, FsWait::Marks { start, end });
+            }
+            self.fs_lookups.clear();
+            if let Some(found) = found {
                 self.file_marks.toggle(FileMark {
                     start: found.start,
                     end: found.end,
@@ -2721,8 +2806,7 @@ impl TermWindow {
             }
             return;
         }
-        // A sweep may name thousands of files: they are looked up off the
-        // event loop first.
+        // A sweep may name thousands of files.
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
         let found = links::paths_in(
@@ -2805,21 +2889,45 @@ impl TermWindow {
         });
     }
 
-    /// Drags every marked file out, if they all still exist.
-    fn drag_marks(&mut self, shared: &mut Shared, serial: u32) {
-        let mut first_is_dir = false;
-        for (i, path) in self.file_marks.paths().enumerate() {
-            match std::fs::metadata(path) {
-                Ok(metadata) => first_is_dir |= i == 0 && metadata.is_dir(),
-                Err(e) => {
-                    log::warn!("not dragging the marked files: {}: {e}", path.display());
-                    return;
-                }
-            }
+    /// Drags the file or directory named at `point` out, or every marked
+    /// file if `point` is on a mark and they all still exist. `serial` is
+    /// that of the press that started it, whose button must still be held
+    /// once the files have been looked up.
+    fn drag_from(&mut self, shared: &mut Shared, point: Point, serial: u32, lookup: Lookup) {
+        let wanted = RefCell::default();
+        let (found, marks) = if self.file_marks.at(point).is_some() {
+            let marks: Vec<(&Path, Option<FileKind>)> = self
+                .file_marks
+                .paths()
+                .map(|path| (path, self.looked_up(path, &wanted)))
+                .collect();
+            (None, marks)
+        } else {
+            (self.path_at(point, &wanted), Vec::new())
+        };
+        let wanted = wanted.into_inner();
+        if lookup == Lookup::Gather && !wanted.is_empty() {
+            return self.look_up(shared, wanted, FsWait::Drag { point, serial });
         }
-        let paths: Vec<PathBuf> = self.file_marks.paths().map(Path::to_path_buf).collect();
-        let label = marks_label(&paths[0], first_is_dir, paths.len());
-        self.start_drag(shared, paths, /* marks= */ true, &label, serial);
+        let (paths, label, marked) = if let Some(found) = found {
+            let (path, kind) = found.value;
+            let label = drag_label(&path, kind == FileKind::Dir);
+            (vec![path], label, false)
+        } else if let Some(&(first, first_kind)) = marks.first() {
+            if let Some(&(gone, _)) = marks.iter().find(|(_, kind)| kind.is_none()) {
+                log::warn!("not dragging the marked files: {} is gone", gone.display());
+                self.fs_lookups.clear();
+                return;
+            }
+            let label = marks_label(first, first_kind == Some(FileKind::Dir), marks.len());
+            let paths: Vec<PathBuf> = marks.iter().map(|&(path, _)| path.to_path_buf()).collect();
+            (paths, label, true)
+        } else {
+            self.fs_lookups.clear();
+            return;
+        };
+        self.fs_lookups.clear();
+        self.start_drag(shared, paths, marked, &label, serial);
     }
 
     /// Shows `text` on `surface`, the icon of a drag, in the window's font
@@ -4714,19 +4822,7 @@ impl TermWindow {
                 if dx.hypot(dy) >= DRAG_THRESHOLD {
                     let press = self.ctrl_press.take().expect("checked by the match guard");
                     let point = self.point_at(press.position);
-                    if self.file_marks.at(point).is_some() {
-                        self.drag_marks(shared, press.serial);
-                    } else if let Some(found) = self.path_at(point) {
-                        let (path, is_dir) = found.value;
-                        let label = drag_label(&path, is_dir);
-                        self.start_drag(
-                            shared,
-                            vec![path],
-                            /* marks= */ false,
-                            &label,
-                            press.serial,
-                        );
-                    }
+                    self.drag_from(shared, point, press.serial, Lookup::Gather);
                 }
             }
             // A drag that started as a selection stays one, even if
@@ -4863,6 +4959,10 @@ impl TermWindow {
             PointerEventKind::Release {
                 button: BTN_LEFT, ..
             } => {
+                // A drag can't start once its button is up.
+                if matches!(self.fs_wait, Some((_, FsWait::Drag { .. }))) {
+                    self.cancel_fs_wait();
+                }
                 if let Some(link) = self.ctrl_press.take().and_then(|press| press.link) {
                     self.open_link(&link);
                 }
@@ -4923,13 +5023,25 @@ enum FileKind {
 }
 
 /// What waits for file system lookups.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum FsWait {
     Hints,
-    /// A sweep from `start` to `end` that marks files.
+    /// `action` with the target hints picked, while it is still the one
+    /// with `text`.
+    HintAction {
+        action: HintAction,
+        text: String,
+    },
+    /// A sweep from `start` to `end` that marks files, or a click on
+    /// `start` when they are the same.
     Marks {
         start: Point,
         end: Point,
+    },
+    /// A Ctrl+drag from `point`, started by the press with `serial`.
+    Drag {
+        point: Point,
+        serial: u32,
     },
 }
 
