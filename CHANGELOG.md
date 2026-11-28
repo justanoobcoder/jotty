@@ -7,9 +7,12 @@ CHANGELOG
 
 - Programs such as Vim can tell Ctrl+Enter, Shift+Enter, Ctrl+Tab and similar keys apart from the plain key, with xterm's `modifyOtherKeys`
 - On Cyrillic, Greek and other non-Latin keyboard layouts, programs that use the kitty keyboard protocol and ask for alternate keys can tell which Latin letter a key stands for, for shortcuts such as Ctrl+C
+- Programs can ask for the mouse position in pixels instead of cells, for smoother dragging, and for the older urxvt mouse format
+- Sixel images support xterm's display mode, which draws them at the top left of the screen, and the mode that leaves the cursor to the right of an image
 
 ### Fixes
 
+- Hints label whole IPv6 addresses with a zone, a prefix length or an IPv4 part, such as `fe80::1%eth0` or `2001:db8::/32`
 - Programs can clear the clipboard by copying nothing (OSC 52 with no text), as in xterm
 - Files with a line number opened from hints now open at the right line in Helix, VS Code, Zed and Sublime Text too, and at the right column in most editors
 

@@ -2,8 +2,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     Cell, ClipboardWrite, Color, CursorShape, CursorStyle, DefaultColors, Extra, Fed,
-    FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseMode,
-    Notification, Row, Terminal, Underline, alone_width, never_joins,
+    FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseEncoding,
+    MouseMode, Notification, Row, Terminal, Underline, alone_width, never_joins,
 };
 use crate::color::Rgb;
 use crate::search::Direction;
@@ -1550,13 +1550,25 @@ fn mouse_modes() {
     assert_eq!(t.screen().modes.mouse, MouseMode::Off);
     t.feed(b"\x1b[?1000h\x1b[?1006h");
     assert_eq!(t.screen().modes.mouse, MouseMode::Normal);
-    assert!(t.screen().modes.mouse_sgr);
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Sgr);
     // The last mode set wins; resetting another mode leaves it alone.
     t.feed(b"\x1b[?1003h\x1b[?1002l");
     assert_eq!(t.screen().modes.mouse, MouseMode::AnyMotion);
     t.feed(b"\x1b[?1003l\x1b[?1006l");
     assert_eq!(t.screen().modes.mouse, MouseMode::Off);
-    assert!(!t.screen().modes.mouse_sgr);
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
+    // The encodings exclude each other; resetting another one does nothing.
+    t.feed(b"\x1b[?1006h\x1b[?1016h\x1b[?1006l");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::SgrPixels);
+    t.feed(b"\x1b[?1015h");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Urxvt);
+    t.feed(b"\x1b[?1016$p\x1b[?1015$p");
+    assert_eq!(
+        t.screen_mut().take_responses(),
+        b"\x1b[?1016;2$y\x1b[?1015;1$y"
+    );
+    t.feed(b"\x1b[?1015l");
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
     t.feed(b"\x1b[?9h");
     assert_eq!(t.screen().modes.mouse, MouseMode::X10);
     // A full reset turns reporting off.
@@ -1785,6 +1797,40 @@ fn sixel_image_is_placed_at_the_cursor_and_leaves_it_on_its_last_row() {
         screen.graphics().placements()[1].line - screen.grid().scrolled as i64,
         2
     );
+}
+
+#[test]
+fn sixel_cursor_right_mode_leaves_the_cursor_right_of_the_image() {
+    let mut t = term(10, 4);
+    t.screen_mut().set_cell_size(10, 20);
+    t.feed(b"\x1b[?8452h\x1b[1;3H");
+    t.feed(SIXEL);
+    assert_eq!(t.screen().cursor(), (1, 4));
+    // Past the right margin, the next row's first column.
+    t.feed(b"\x1b[1;9H");
+    t.feed(SIXEL);
+    assert_eq!(t.screen().cursor(), (2, 0));
+    t.feed(b"\x1b[?8452$p");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[?8452;1$y");
+}
+
+#[test]
+fn sixel_display_mode_places_images_at_the_top_left_without_scrolling() {
+    // One row of 20 pixels: the 36-pixel-high image is cut to it, nothing
+    // scrolls and the cursor stays.
+    let mut t = term(10, 1);
+    t.screen_mut().set_cell_size(10, 20);
+    t.feed(b"ab\x1b[?80h");
+    t.feed(SIXEL);
+    assert_eq!(t.screen().cursor(), (0, 2));
+    assert_eq!(t.screen().grid().scrolled, 0);
+    let placements = t.screen().graphics().placements();
+    assert_eq!((placements[0].line, placements[0].col), (0, 0));
+    let image = t.screen().image(placements[0].image).unwrap();
+    assert_eq!((image.width, image.height), (20, 20));
+    assert_eq!(image.pixels.len(), 20 * 20 * 4);
+    t.feed(b"\x1b[?80$p");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[?80;1$y");
 }
 
 #[test]

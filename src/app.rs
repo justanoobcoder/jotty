@@ -110,7 +110,8 @@ use crate::search::{self, Direction};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
 use crate::terminal::{
-    ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MouseMode, Notification, Terminal,
+    ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MouseEncoding, MouseMode,
+    Notification, Terminal,
 };
 use crate::vi::{self, ViMode};
 use crate::watch;
@@ -484,7 +485,8 @@ pub struct TermWindow {
     scroll_accum: Accumulated,
     /// Button held down while reporting to the program, if any.
     held_buttons: Vec<MouseButton>,
-    /// Cell of the last reported pointer event, to report motion once per cell.
+    /// Cell (or pixel, for `?1016`) of the last reported pointer event, to
+    /// report motion once per cell (or pixel).
     mouse_cell: Option<(usize, usize)>,
     selection: Option<Selection>,
     selecting: bool,
@@ -2336,6 +2338,19 @@ impl TermWindow {
         (col.min(screen.cols() - 1), row.min(screen.rows() - 1))
     }
 
+    /// The pixel of the text area under a surface-local position, as (x,
+    /// y) in buffer pixels, the unit of the cell size reports (`CSI 16 t`).
+    fn pixel_at(&self, (x, y): (f64, f64)) -> (usize, usize) {
+        let pad = f64::from(self.padding());
+        let cell = self.renderer.cell();
+        let screen = self.term.screen();
+        let width = (screen.cols() * cell.width as usize).max(1);
+        let height = (screen.rows() * cell.height as usize).max(1);
+        let px = (x * self.scale - pad).floor().max(0.0) as usize;
+        let py = (y * self.scale - pad).floor().max(0.0) as usize;
+        (px.min(width - 1), py.min(height - 1))
+    }
+
     /// The first cell of the character at `p`: the second half of a wide
     /// character counts as the first.
     fn cell_start(&self, p: Point) -> Point {
@@ -2785,19 +2800,23 @@ impl TermWindow {
 
     /// Sends a pointer event to the program, if its mode includes it.
     fn report_mouse(&mut self, shared: &mut Shared, action: MouseAction, pos: (f64, f64)) {
-        let (col, row) = self.cell_at(pos);
+        let modes = self.term.screen().modes;
+        let (col, row) = if modes.mouse_encoding == MouseEncoding::SgrPixels {
+            self.pixel_at(pos)
+        } else {
+            self.cell_at(pos)
+        };
         if matches!(action, MouseAction::Motion(_)) && self.mouse_cell == Some((col, row)) {
             return;
         }
         self.mouse_cell = Some((col, row));
-        let modes = self.term.screen().modes;
         let event = MouseEvent {
             action,
             col,
             row,
             mods: shared.modifiers,
         };
-        if let Some(bytes) = input::encode_mouse(event, modes.mouse, modes.mouse_sgr) {
+        if let Some(bytes) = input::encode_mouse(event, modes.mouse, modes.mouse_encoding) {
             self.send(&bytes);
         }
     }
