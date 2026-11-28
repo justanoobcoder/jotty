@@ -91,7 +91,8 @@ The protocol is double-buffered. `preedit_string`, `commit_string` and
    underlined at the cursor, with a beam cursor at the IME's caret. One
    that doesn't fit before the line end moves left until it does (with
    the beam); one longer than the line shows the part around the caret
-   (`draw_preedit`).
+   (`PreeditLayout`). The cursor rectangle sent to the input method starts
+   where the preedit does (`preedit_column`).
 
 After every frame, jotty recomputes the surrounding text and cursor
 rectangle. If either changed, it sends them (`set_surrounding_text`,
