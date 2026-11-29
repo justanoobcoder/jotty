@@ -1,7 +1,7 @@
 //! What a drop into a window types: the files of a URI list as shell
 //! words, for a command line.
 
-use crate::notify::unescape;
+use crate::percent;
 
 /// The text a dropped `text/uri-list` pastes: each file's path (other URIs
 /// as they are), quoted for a shell where needed, each followed by a space.
@@ -29,7 +29,7 @@ pub fn uri_list_text(list: &[u8]) -> String {
 fn file_path(uri: &str) -> Option<String> {
     let rest = uri.strip_prefix("file://")?;
     let path = &rest[rest.find('/')?..];
-    Some(String::from_utf8_lossy(&unescape(path).ok()?).into_owned())
+    Some(String::from_utf8_lossy(&percent::decode(path).ok()?).into_owned())
 }
 
 /// `word` as one shell word: as it is when no shell gives any of its

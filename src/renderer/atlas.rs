@@ -70,6 +70,12 @@ impl Packer {
 }
 
 /// What a cached atlas entry shows.
+/// The glyph atlas both renderers start with; it doubles when a screen
+/// needs more.
+pub const ATLAS_SIZE: u32 = 1024;
+/// The color emoji atlas to start with: room for a hundred emoji or so.
+pub const COLOR_ATLAS_SIZE: u32 = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum GlyphKey {
     /// A character in a style, for a one- or two-cell slot.

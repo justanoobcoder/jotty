@@ -16,6 +16,7 @@ mod instance;
 mod keybinds;
 mod links;
 mod notify;
+mod percent;
 mod pty;
 mod pty_reader;
 mod renderer;

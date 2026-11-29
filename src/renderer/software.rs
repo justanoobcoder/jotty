@@ -10,22 +10,16 @@
 use std::hash::{BuildHasher, Hasher};
 
 use foldhash::fast::FixedState;
-
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
 use wayland_client::protocol::wl_shm;
 use wayland_client::protocol::wl_surface::WlSurface;
 
-use super::atlas::Atlas;
+use super::atlas::{ATLAS_SIZE, Atlas, COLOR_ATLAS_SIZE};
 use super::{Batch, Frame, Glyphs, Layers, Theme, VERTEX_FLOATS};
 use crate::font::{Fonts, Glyph};
 use crate::terminal::graphics::Image;
 
-/// The glyph atlas to start with, smaller than the GL one: saving memory
-/// is the point of this renderer. It doubles when a screen needs more.
-const ATLAS_SIZE: u32 = 1024;
-/// The color emoji atlas to start with: room for a hundred emoji or so.
-const COLOR_ATLAS_SIZE: u32 = 512;
 /// The largest the glyph atlas grows to: 16 MiB, taken only by a window
 /// that showed more glyphs than 2048×2048 holds (some 18,000 at 12 pt),
 /// which would otherwise rasterize them again and again.
