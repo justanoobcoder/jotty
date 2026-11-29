@@ -7,7 +7,9 @@
 //! fingerprints of what it holds, so only differing bands are repainted,
 //! and only bands that differ from the previous frame are damaged.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, Hasher};
+
+use foldhash::fast::FixedState;
 
 use smithay_client_toolkit::shm::Shm;
 use smithay_client_toolkit::shm::slot::{Buffer, SlotPool};
@@ -237,14 +239,15 @@ fn bands(top: u32, cell_height: u32, rows: usize, height: u32) -> Vec<(u32, u32)
 
 /// A fingerprint per band of everything drawn in it.
 fn fingerprint(batch: &Batch, bands: &[(u32, u32)], clear: [u8; 4], atlas: u64) -> Vec<u64> {
-    let mut hashers: Vec<DefaultHasher> = bands
+    let state = FixedState::default();
+    let mut hashers: Vec<_> = bands
         .iter()
         .map(|_| {
-            let mut hasher = DefaultHasher::new();
-            clear.hash(&mut hasher);
+            let mut hasher = state.build_hasher();
+            hasher.write(&clear);
             // Quads only say where in the atlas their glyph is; after the
             // atlas is cleared, another glyph may be there.
-            atlas.hash(&mut hasher);
+            hasher.write_u64(atlas);
             hasher
         })
         .collect();
@@ -266,14 +269,19 @@ fn fingerprint(batch: &Batch, bands: &[(u32, u32)], clear: [u8; 4], atlas: u64) 
         // The bands go down the window, so the first one this quad can touch
         // is found directly; there are thousands of quads per frame.
         let start = bands.partition_point(|band| i64::from(band.1) <= y0);
+        // Hashed once, then added to each band it touches.
+        let mut quad_hasher = state.build_hasher();
+        for v in first.iter().chain(last) {
+            quad_hasher.write_u32(v.to_bits());
+        }
+        // Image uids start at 1.
+        quad_hasher.write_u64(image.unwrap_or(0));
+        let quad = quad_hasher.finish();
         for (band, hasher) in bands.iter().zip(&mut hashers).skip(start) {
             if i64::from(band.0) >= y1 {
                 break;
             }
-            for v in first.iter().chain(last) {
-                v.to_bits().hash(hasher);
-            }
-            image.hash(hasher);
+            hasher.write_u64(quad);
         }
     }
     hashers.iter().map(Hasher::finish).collect()

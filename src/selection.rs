@@ -19,9 +19,9 @@ fn is_word(cell: &Cell, delimiters: &str) -> bool {
 /// A fingerprint of the text of the row at `line`. Trailing blanks are
 /// left out: the history doesn't store them.
 pub(crate) fn row_hash(screen: &Screen, line: isize) -> Option<u64> {
-    use std::hash::{Hash, Hasher};
+    use std::hash::{BuildHasher, Hash, Hasher};
     let row = screen.row_at(line)?;
-    let mut hasher = std::hash::DefaultHasher::new();
+    let mut hasher = foldhash::fast::FixedState::default().build_hasher();
     row.wrapped.hash(&mut hasher);
     let cells = row.cells();
     let end = cells.iter().rposition(|c| c.c != ' ').map_or(0, |i| i + 1);
