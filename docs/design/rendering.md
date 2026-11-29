@@ -19,7 +19,9 @@ first use, places the bitmap in an atlas image (coverage for text, RGBA
 for color emoji), and hands it to the backend to store (a texture upload,
 or a copy into memory). Cells with a grapheme cluster ask for the whole
 cluster; continuation cells draw no glyph. The frame also carries the
-hovered link (underlined) and the search bar, drawn over the bottom row.
+hovered link (underlined), the search bar, drawn over the bottom row, and
+two overlays drawn over the text: the labels of [hints](links-and-hints.md)
+and the vi-mode label at the top right.
 
 Images become quads too (mode 3), with the image's uid recorded in
 `Batch::images`. By z-index they go under the cell backgrounds (below
@@ -27,7 +29,7 @@ Images become quads too (mode 3), with the image's uid recorded in
 clipped to the grid.
 
 **2. Drawing** (`renderer::gl`) uploads the batch into one vertex buffer and
-issues one `glDrawArrays`. A vertex has position, texture coordinate, color,
+draws it with `glDrawArrays`, split only at image quads (see below). A vertex has position, texture coordinate, color,
 and a mode (solid, glyph, or color glyph). A single shader handles all
 modes, writing premultiplied alpha. The EGL config has an alpha channel, so the
 compositor blends the window: the clear color is the background at
@@ -50,7 +52,8 @@ then fills each quad, blending glyph coverage from an atlas in memory
 atlas (512×512 to start with, up to 2048×2048) allocated on first use.
 Quads are axis-aligned and glyphs 1:1, so this is a plain blit with
 premultiplied-alpha blending, and the result matches the GL output pixel
-for pixel. Images are scaled by sampling the nearest pixel.
+for pixel, except for scaled images: they sample the nearest pixel, where
+GL interpolates.
 
 Only what changed is repainted. The window is divided into horizontal
 bands: the padding above the grid, one band per text row, and the rest.

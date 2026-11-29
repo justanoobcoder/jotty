@@ -171,9 +171,12 @@ The tests don't need a compositor, GPU or display:
 
 | Area | What is tested |
 | --- | --- |
-| `terminal/tests.rs` | Escape sequences against expected grid contents: movement, erase, insert/delete, scroll regions, SGR, alternate screen, wide characters, grapheme clusters, charsets, reports (DECRQM, color queries), hyperlinks, resize and reflow, scrollback view, OSC 133, notifications (OSC 9, OSC 777), and a garbage-input fuzz test |
+| `terminal/tests.rs` | Escape sequences against expected grid contents: movement, erase, insert/delete, scroll regions, SGR, alternate screen, wide characters, grapheme clusters, charsets, reports (DECRQM, color queries), hyperlinks, resize and reflow, scrollback view, OSC 133, notifications (OSC 9, OSC 777), OSC 52, kitty graphics and sixel placement, pausing for an image to decode, and a garbage-input fuzz test |
+| `terminal/graphics.rs` | Kitty graphics commands: transmission in chunks, placement, deletion, queries and replies, count and size limits, which images decode on the event loop, refused files, placeholder cells |
+| `terminal/sixel.rs` | Sixel decoding: bands, repeats, colors (RGB and HLS), raster attributes, the pixel aspect ratio, and the canvas and budget limits |
 | `terminal/grid.rs` | Scrolling, history bounds, resize |
-| `pty.rs` | Spawning `/bin/sh`, environment, window size, resize, input, line editing of UTF-8 characters, controlling terminal, exit status |
+| `pty.rs` | Spawning `/bin/sh`, environment, window size, resize, input, line editing of UTF-8 characters, controlling terminal, exit status, password-input detection, dropping replies a program doesn't read |
+| `pty_reader.rs` | Handing over all output and the hang-up, waking the window once per interval while output streams, stopping when dropped |
 | `input.rs` | Key encoding in all modes, shortcuts, paste encoding |
 | `ime.rs` | Surrounding text from rows (including wide and multibyte characters), byte limits, delete-to-keys, event ordering |
 | `renderer/mod.rs` | Color resolution and program color overrides, cursor styles, decorations, selection and preedit drawing, clusters, splitting rows into words and drawing their shaped glyphs, through a fake glyph cache |
@@ -285,9 +288,9 @@ See the [architecture overview](design/overview.md) for the module map. Some con
   `input`, `selection`, `renderer::build`), so they stay unit-testable.
 - When adding an escape sequence, add a test in `terminal/tests.rs` that
   feeds the bytes and checks the resulting grid.
-- `unsafe` stays in `pty.rs`, `font.rs` (fontconfig, `mmap`), `watch.rs`
-  (inotify, signals) and `renderer/gl.rs`,
-  with a `SAFETY` comment where the reason isn't obvious.
+- `unsafe` stays in the few places the
+  [architecture overview](design/overview.md#lifetimes-and-safety) lists,
+  in small blocks with a `SAFETY` comment.
 - Imports come in three groups: std, other crates, then the crate's own.
   The nightly rustfmt options `imports_granularity = "Module"`,
   `group_imports = "StdExternalCrate"`, `hex_literal_case = "Lower"` and

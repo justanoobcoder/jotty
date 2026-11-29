@@ -3,8 +3,9 @@
 jotty is an event-driven program. One `calloop` event loop waits on the
 Wayland socket and on output from the PTYs, which a thread per window
 reads. Threads only do work that would stall the loop (reading the PTY,
-decoding large images, connecting to the session bus, waiting for launched
-programs). The terminal state is plain data, and the renderer turns it into
+decoding large images, connecting to the session bus, looking paths up on
+the file system, writing the selection to a client that reads it slowly,
+waiting for launched programs). The terminal state is plain data, and the renderer turns it into
 quads once per frame, drawn with OpenGL ES or on the CPU.
 
 ```
@@ -45,6 +46,10 @@ quads once per frame, drawn with OpenGL ES or on the CPU.
 | `selection.rs` | Text selection in history-aware coordinates; words, lines, following output | no |
 | `text.rs` | The text of a logical line with the cell of each character | no |
 | `links.rs` | Hyperlinks (OSC 8) and URL, file path and regex detection under the pointer | no |
+| `file_marks.rs` | Files and directories marked in the text (Ctrl+right click or drag), which follow their text as it scrolls | no |
+| `drop.rs` | What a drop into a window types: the dropped files as shell words | no |
+| `editor.rs` | Opening text in the user's editor, through a temporary file | no |
+| `percent.rs` | Percent-decoding of URIs and D-Bus addresses | no |
 | `hints.rs` | Hints: the links, paths, hashes and addresses on the screen, their labels, and picking one by typing | no |
 | `search.rs` | Finding text in the scrollback and on screen | no |
 | `vi.rs` | Vi mode: cursor motions, visual modes, yanking | no |
@@ -56,6 +61,7 @@ quads once per frame, drawn with OpenGL ES or on the CPU.
 | `shape.rs` | Text shaping (harfrust): ligatures, joining scripts, mark positioning, and placing the glyphs in cells | no |
 | `renderer/mod.rs` | Builds the vertex batch for a frame: colors, cursor, preedit, selection; the `Renderer` enum over both backends | no |
 | `renderer/atlas.rs` | Glyph atlas: shelf packing and the on-demand glyph cache | no |
+| `renderer/label.rs` | A line of text drawn outside the grid: the icon that follows a dragged file | no |
 | `renderer/gl.rs` | EGL context, shaders, atlas texture, draw and swap | yes |
 | `renderer/software.rs` | CPU drawing of the batch into `wl_shm` buffers | `wl_shm` only; drawing is unit-tested |
 | `app.rs` | Wayland objects and handlers, the windows, the event loop, gluing everything | yes |
@@ -83,4 +89,10 @@ The `unsafe` code is confined to:
   context and surface on the connection's one EGL display: a renderer makes
   its context current before drawing or deleting GL objects, and only the
   last one to go terminates the display;
-- `instance.rs`: `flock` on the lock file.
+- `instance.rs`: `flock` on the lock file;
+- `terminal/graphics.rs`: `shm_open` and `shm_unlink` for the kitty
+  graphics medium `t=s`;
+- `notify.rs` and `settings/mod.rs`: `getuid` and `geteuid`;
+- `app.rs`: creating the GL renderer (see `renderer/gl.rs`), reaching the
+  files that calloop sources own, and `fcntl` and `poll` to write the
+  selection with a timeout.

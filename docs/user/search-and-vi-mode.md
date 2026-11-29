@@ -28,16 +28,17 @@ Keys don't reach the program while vi mode is on.
 
 | Keys | Do |
 | --- | --- |
-| `h` `j` `k` `l`, arrows | Move; a count repeats (`5j`) |
+| `h` `j` `k` `l`, arrows | Move; a count repeats (`5j`). Space moves right too, and Ctrl+H, Ctrl+N or Ctrl+J, and Ctrl+P move left, down and up |
 | `w` `b` `e`, `W` `B` `E` | Next word, previous word, end of word |
-| `0` `^` `$` | Start of the line, first non-blank, last non-blank |
+| `0` `^` `$`, Home End | Start of the line, first non-blank, last non-blank |
 | `f` `F` `t` `T` and a character | To the next or previous one on the line, or just before it; `;` repeats, `,` repeats backward |
-| `gg` `G` | Top of the history, bottom of the screen |
+| `gg` `G` | Top of the history, bottom of the screen; with a count, that line (`5G`, `3gg`) |
 | `H` `M` `L` | Top, middle, bottom of the view |
-| Ctrl+U / Ctrl+D, Ctrl+B / Ctrl+F | Half a page, a page up or down |
+| Ctrl+U / Ctrl+D, Ctrl+B / Ctrl+F, PageUp / PageDown | Half a page, a page up or down |
 | `v` `V` Ctrl+V | Select by character, line or block |
 | `o` | Go to the other end of the selection |
 | `y` | Copy the selection; `yy` copies the line |
-| `/` `?` | Search down or up |
+| `/` `?` | Search down or up, from the vi cursor |
 | `n` `N` | Next or previous match |
-| Escape | Leave (also `i`, `a`, `q`) |
+| Escape, Ctrl+C, Ctrl+[ | End the selection, or leave when there is none |
+| `i` `I` `a` `A` `q` | Leave |
