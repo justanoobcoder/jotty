@@ -37,7 +37,8 @@ dispatching it truncated.
 - outputs for the application to collect: `take_responses()` (replies to
   status queries: DSR, DA, DECRQM, OSC 4/10/11/12 color queries, and
   DECRQSS for SGR, the scroll region and the cursor style), `take_title()`,
-  `take_bell()`, `take_notifications()` and `take_dirty()`.
+  `take_bell()`, `take_notifications()`, `take_clipboard_write()` (OSC 52),
+  `take_finished_command()` (OSC 133) and `take_dirty()`.
 - colors the program changed (OSC 4/10/11/12), which the renderer applies
   over the theme, and the configured defaults that queries report.
 - tables of hyperlink targets (OSC 8), grapheme cluster tails, and the
@@ -95,7 +96,7 @@ cut off or padded instead.
 drawing until it is reset, or for at most 150 ms.
 
 **Images (`terminal/graphics.rs`).** vte drops APC strings, so
-`Terminal::feed` takes `ESC _ … ESC \` out of the byte stream first (also
+`Terminal::feed_until_decode` takes `ESC _ … ESC \` out of the byte stream first (also
 when split across reads) and hands kitty graphics commands (`G…`) to the
 screen. It takes out OSC 52 strings (`ESC ] 52 ; …`) the same way, since
 clipboard text outgrows the 16 KiB vte keeps of an OSC string; as in vte,
@@ -136,12 +137,12 @@ a sixel. The cursor ends on the image's last row, in the column it started
 at, as in xterm and foot. Text written over a sixel image, and a sixel image
 placed over another, cuts the cells it covers out of it: the placement is
 replaced by up to four pieces that show parts of the image (`Placement::crop`).
-Printing checks a flag first, so it costs next to nothing while no sixel image is on
-screen. Primary device attributes (DA1) report sixel support (`4`), and
+Printing checks a line bound first, so it costs next to nothing while no sixel image is
+where it writes. Primary device attributes (DA1) report sixel support (`4`), and
 XTSMGRAPHICS answers the number of color registers and the largest size.
 
-When a row scrolls off the top of the full-screen region on the primary
-screen, a copy of it moves into history. If the user is looking at history
+When a row scrolls off the top of a scroll region that starts at the top
+row, on the primary screen, a copy of it moves into history. If the user is looking at history
 at that moment, the view offset grows by the same amount so the view stays
 put.
 

@@ -34,7 +34,9 @@ cells of its first character, two once another character that takes up
 room joins it (an emoji after a ZWJ, a skin tone, the second letter of a
 flag, a consonant after a virama); VS16 makes a character with an emoji
 form two cells wide, and VS15 one with a text form one cell wide. Without
-the mode, the characters of a cluster take their `wcwidth` cells.
+the mode, the characters of a cluster take their `wcwidth` cells, except
+that VS16 still widens a narrow character to two cells, as most terminals
+and prompts assume.
 
 **Notifications.** `OSC 9 ; message ST` (iTerm2) uses the window title as
 the summary; `OSC 777 ; notify ; title ; body ST` (rxvt-unicode) gives both.

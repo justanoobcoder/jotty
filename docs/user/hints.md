@@ -3,7 +3,7 @@
 Hints let you pick text on the screen from the keyboard.
 
 1. Press Ctrl+Shift+E. A short label appears over every link, path, git or
-   Nix hash, IP address and name of an existing file on the screen.
+   Nix hash, UUID, IP address and name of an existing file on the screen.
 2. Type a label to pick its text.
 3. Press a key to use it:
 

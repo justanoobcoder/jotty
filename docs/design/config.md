@@ -9,8 +9,12 @@ isn't watched again. Reload triggers are a change to either file
 An invalid default config file is logged and the defaults are used; an
 invalid `--config` file stops jotty from starting. A reload that fails
 keeps the current settings. A new `font.size` replaces any zoom. Values
-are clamped where a range makes sense: `font.size` to 4–200,
-`font.size_step` to 0.1–10.
+are clamped where a range makes sense (`config.rs`, `sanitize`):
+`font.size` to 4–200, `font.size_step` to 0.1–10, `window.opacity` to
+0–1, `window.columns` to 2–2000, `window.lines` to 1–2000,
+`window.padding` to at most 1000, `terminal.scrollback` to at most
+10,000,000 and `window.command_notify_after` to at most 86,400 (a day).
+A float that isn't a number (`nan`, `inf`) takes its default.
 
 If the overrides file is broken, or valid alone but not over the config
 file, jotty logs it and ignores the overrides. `jotty config` refuses to

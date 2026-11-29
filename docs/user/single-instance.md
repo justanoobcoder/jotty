@@ -21,8 +21,11 @@ A window opened this way still starts in the directory and environment it
 was launched from, so a jotty started from a `nix develop` shell runs in
 that environment.
 
-Each config file has its own instance: `jotty -c other.toml
---single-instance` doesn't join the default one.
+Each config file given with `-c` has its own instance: `jotty -c
+other.toml --single-instance` doesn't join the default one. The instance
+goes by the `-c` argument, so `-c` with the default config's own path also
+starts an instance apart from the one without `-c`. Each Wayland display
+has its own instances too.
 
 All windows of an instance close together if it crashes.
 

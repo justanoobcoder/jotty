@@ -16,19 +16,20 @@ under new names win over the built-in ones, and otherwise the first kind
 in alphabetical order wins; a built-in kind keeps its place even when
 changed. Ctrl+drag takes the whitespace-delimited word under the pointer,
 or the single-quoted name around it, dropping a trailing `ls -F` indicator
-(`/`, `*`, `@`) if needed. Marks keep the path they had when made, even
+(`/`, `*`, `@`, `=`, `|`) if needed. Marks keep the path they had when made, even
 after a `cd`; if a marked file is gone when dragged, nothing is dragged.
 Dropped links are typed like paths, and dropped text is pasted as it is;
 files dragged out of a window aren't taken back by it.
 
 **Hints** label, in this order of precedence where targets overlap: links
-(as Ctrl+click finds them), `hints.regex` matches, IPv4 addresses (with a
-`/24` prefix length or a `:8080` port) and IPv6 addresses, Nix hashes (SRI
-`sha256-…=` of the right length for md5, sha1, sha256 or sha512, or 52
-characters of base 32), paths starting with `/`, `~/`, `./` or `../`, hex
+(as Ctrl+click finds them), `hints.regex` matches, IPv6 and IPv4 addresses
+(with a `/24` prefix length or a `:8080` port), SRI hashes (`sha256-…=` of
+the right length for md5, sha1, sha256 or sha512), paths starting with
+`/`, `~/`, `./` or `../`, Nix base-32 hashes (52 characters), UUIDs, hex
 hashes of 7 to 128 characters in one case with both letters and digits
 (`1af659b` or `1AF659B`, not `deadbeef` or `1aF659b`), and names of
-existing files. Paths and names may end in a line number and a column
+existing files. So in `/nix/store/<hash>-name` the path wins over the
+hash. Paths and names may end in a line number and a column
 (`src/main.rs:12:5`, `x.c:12:` without the final colon). The newest output
 gets the shortest labels. Whether a target names a file is checked again
 when it is opened; one with a line number opens in `terminal.editor` at

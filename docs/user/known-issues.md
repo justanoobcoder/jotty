@@ -46,6 +46,11 @@ nothing surprises you.
 - **Variable fonts** use the named instance fontconfig picks, with the
   weight and slant of the style set when it lacks them; other axes (width,
   optical size, ...) can't be configured.
+- **The first time a character no loaded font has is shown**, fontconfig
+  is asked for a font with it, on the thread that draws every window. That
+  is quick for a few characters, but output with thousands of different
+  ones that no font has (a binary file `cat` to the screen) can freeze the
+  windows for a moment.
 - **Bold and italic a family lacks are faked**, as fontconfig asks: strokes
   are thickened and glyphs slanted about 11°, which looks rougher than a
   real face. Icons keep their shape, and color emoji aren't changed.
@@ -224,7 +229,8 @@ nothing surprises you.
 - `--single-instance` leaves its lock file in `$XDG_RUNTIME_DIR` (removing
   it would race with a jotty starting at the same time), and a jotty that
   starts while the serving one is stalled waits 5 seconds for its answer
-  before opening a window of its own.
+  before opening a window of its own; if the stalled one opens the window
+  later after all, there are two.
 - With `--single-instance`, the jotty that hands its window over exits at
   once: it doesn't wait for the window, and its exit status isn't the
   program's. Run it without single instance to wait (`jotty -e cmd` in a
