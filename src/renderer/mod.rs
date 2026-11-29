@@ -131,9 +131,10 @@ impl Glyphs {
         layers: &mut Layers,
         mut store: impl FnMut(u32, u32, u32, &font::Glyph),
     ) {
-        // Enough for 512 to grow to 4096 and one retry; the atlas never
-        // asks for more.
-        for _ in 0..6 {
+        // Each image doubling (up to 2 for coverage and 3 for color) and a
+        // clear at the largest size take one more build: 7 at most. The
+        // bound only guards against a bug.
+        for _ in 0..16 {
             let metrics = self.fonts.metrics;
             build(
                 frame,
