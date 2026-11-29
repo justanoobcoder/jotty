@@ -21,10 +21,22 @@ CHANGELOG
 - Shortcuts such as Ctrl+Shift+C, and Ctrl+R and Ctrl+S in search, work with a Cyrillic, Greek or other non-Latin keyboard layout active
 - With `window.blur`, windows opened after the first one are blurred too
 - A sixel image could crash jotty; it no longer can
+- Kitty graphics: a small compressed or PNG image that unpacks to a huge one no longer freezes every window, and an image larger than the 320 MiB limit is refused
+- Search no longer slows down as you keep typing a query that matches nothing
+- A notification whose text holds a NUL character is no longer lost, and notifications keep working if connecting to the session bus fails unexpectedly
+- Holding Ctrl over a link underlines it again after Ctrl was released and pressed elsewhere
+- A character after a no-break space in the same cluster is drawn in its own cell, and double and curly underlines stay inside very short cells
+- Programs started in jotty still find the terminfo entries in your own `TERMINFO` directory
+- With `--single-instance`, running out of file descriptors no longer makes jotty spin at full CPU
+- An empty extension in a `[files]` kind no longer makes every word ending in a dot a file
+- `jotty config`: `R` with a filter that matches nothing no longer resets a section you can't see, and Ctrl+C quits while typing a filter
 
 ### Performance
 
 - Hints, marking and dragging files, and hovering links with Ctrl no longer freeze every window while they check files on a slow network drive
+- Drawing each frame, and following output with a selection or marked files, cost less CPU
+- With a sixel image in the history, printing text no longer checks every image
+- Large pastes and images drawn by the CPU renderer are faster
 
 ## 2.4.0
 
