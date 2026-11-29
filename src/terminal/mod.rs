@@ -3396,7 +3396,7 @@ impl Perform for Screen {
                             .iter()
                             .find_map(|p| p.strip_prefix(b"cmdline_url="))
                             .and_then(|url| std::str::from_utf8(url).ok())
-                            .and_then(|url| crate::notify::unescape(url).ok())
+                            .and_then(|url| crate::percent::decode(url).ok())
                             .and_then(|c| command_text(&String::from_utf8_lossy(&c)))
                             .or_else(|| self.command_line());
                         self.command_start = Some((Instant::now(), command));

@@ -10,16 +10,12 @@ use khronos_egl as egl;
 use wayland_client::backend::ObjectId;
 use wayland_egl::WlEglSurface;
 
-use super::atlas::Atlas;
+use super::atlas::{ATLAS_SIZE, Atlas, COLOR_ATLAS_SIZE};
 use super::{Frame, Glyphs, Layers, Theme, VERTEX_FLOATS};
 use crate::font::{Fonts, Glyph};
 use crate::terminal::graphics::Image;
 
 const PLATFORM_WAYLAND_KHR: egl::Enum = 0x31d8;
-/// The glyph atlas to start with; it doubles when a screen needs more.
-const ATLAS_SIZE: u32 = 1024;
-/// The color emoji atlas (RGBA) to start with.
-const COLOR_ATLAS_SIZE: u32 = 512;
 /// The largest either atlas grows to (within the texture size limit).
 const MAX_ATLAS_SIZE: u32 = 4096;
 

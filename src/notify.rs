@@ -406,7 +406,7 @@ fn parse_addresses(list: &str) -> Vec<Address> {
             let pairs = entry.strip_prefix("unix:")?;
             pairs.split(',').find_map(|pair| {
                 let (key, value) = pair.split_once('=')?;
-                let value = unescape(value).ok()?;
+                let value = crate::percent::decode(value).ok()?;
                 match key {
                     "path" => Some(Address::Path(PathBuf::from(String::from_utf8(value).ok()?))),
                     "abstract" => Some(Address::Abstract(value)),
@@ -415,30 +415,6 @@ fn parse_addresses(list: &str) -> Vec<Address> {
             })
         })
         .collect()
-}
-
-/// Decodes the `%XX` escapes of an address value or URL.
-pub(crate) fn unescape(value: &str) -> Result<Vec<u8>, &'static str> {
-    const BAD_ESCAPE: &str = "% is not followed by two hex digits";
-    let mut out = Vec::with_capacity(value.len());
-    let mut bytes = value.bytes();
-    while let Some(b) = bytes.next() {
-        if b == b'%' {
-            let hex = [
-                bytes.next().ok_or(BAD_ESCAPE)?,
-                bytes.next().ok_or(BAD_ESCAPE)?,
-            ];
-            // from_str_radix alone would accept a sign.
-            if !hex.iter().all(u8::is_ascii_hexdigit) {
-                return Err(BAD_ESCAPE);
-            }
-            let hex = std::str::from_utf8(&hex).expect("hex digits are ASCII");
-            out.push(u8::from_str_radix(hex, 16).expect("checked as hex digits above"));
-        } else {
-            out.push(b);
-        }
-    }
-    Ok(out)
 }
 
 /// SASL EXTERNAL: the bus checks our uid on the socket.
@@ -919,12 +895,6 @@ mod tests {
         let later = start + Duration::from_secs(3600);
         let allowed = (0..100).filter(|_| limit.allow(later)).count();
         assert_eq!(allowed, NOTIFICATION_BURST as usize);
-    }
-
-    #[test]
-    fn address_escapes_must_be_hexadecimal() {
-        assert_eq!(unescape("a%2fb"), Ok(b"a/b".to_vec()));
-        assert!(unescape("%+f").is_err());
     }
 
     #[test]
