@@ -9,6 +9,7 @@ pub mod grid;
 mod sixel;
 mod strings;
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use graphics::Graphics;
@@ -589,7 +590,9 @@ impl Default for ColorOverrides {
 impl ColorOverrides {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        *self == ColorOverrides::default()
+        self.foreground.is_none()
+            && self.background.is_none()
+            && self.palette.iter().all(Option::is_none)
     }
 }
 
@@ -670,6 +673,20 @@ fn command_text(command: &str) -> Option<String> {
     (!command.is_empty()).then_some(command)
 }
 
+/// The text of OSC parameters that may themselves contain `;`, joined
+/// back; borrowed in the usual case of a single one.
+fn rejoin<'a>(params: &[&'a [u8]]) -> Cow<'a, str> {
+    match params {
+        [one] => String::from_utf8_lossy(one),
+        _ => Cow::Owned(String::from_utf8_lossy(&params.join(&b';')).into_owned()),
+    }
+}
+
+/// A palette index in OSC 4 or 104.
+fn palette_index(text: &[u8]) -> Option<u8> {
+    std::str::from_utf8(text).ok()?.parse().ok()
+}
+
 fn truncate(mut s: String, max_chars: usize) -> String {
     if let Some((i, _)) = s.char_indices().nth(max_chars) {
         s.truncate(i);
@@ -678,7 +695,7 @@ fn truncate(mut s: String, max_chars: usize) -> String {
 }
 
 /// How many characters a grapheme cluster keeps after its first one.
-/// Real clusters (a family emoji, stacked Vietnamese marks) need far
+/// Real clusters (a family emoji, stacked combining marks) need far
 /// fewer; more only come from floods of combining marks.
 const MAX_CLUSTER_CHARS: usize = 32;
 
@@ -3316,14 +3333,7 @@ impl Perform for Screen {
                 }
             }
             // OSC 8 ; params ; URI. The URI may itself contain ';'.
-            [b"8", _, uri @ ..] => {
-                let uri = uri
-                    .iter()
-                    .map(|p| String::from_utf8_lossy(p))
-                    .collect::<Vec<_>>()
-                    .join(";");
-                self.set_link(&uri);
-            }
+            [b"8", _, uri @ ..] => self.set_link(&rejoin(uri)),
             [b"110", ..] => {
                 self.colors.foreground = None;
                 self.dirty = true;
@@ -3338,10 +3348,7 @@ impl Perform for Screen {
             }
             [b"4", pairs @ ..] => {
                 for [index, spec] in pairs.as_chunks::<2>().0 {
-                    let Some(index) = std::str::from_utf8(index)
-                        .ok()
-                        .and_then(|s| s.parse::<u8>().ok())
-                    else {
+                    let Some(index) = palette_index(index) else {
                         continue;
                     };
                     let i = usize::from(index);
@@ -3359,22 +3366,13 @@ impl Perform for Screen {
                 self.dirty = true;
             }
             [b"104", indexes @ ..] => {
-                for index in indexes {
-                    if let Some(i) = std::str::from_utf8(index)
-                        .ok()
-                        .and_then(|s| s.parse::<u8>().ok())
-                    {
-                        self.colors.palette[usize::from(i)] = None;
-                    }
+                for i in indexes.iter().filter_map(|index| palette_index(index)) {
+                    self.colors.palette[usize::from(i)] = None;
                 }
                 self.dirty = true;
             }
             [b"0" | b"2", rest @ ..] => {
-                let title = rest
-                    .iter()
-                    .map(|p| String::from_utf8_lossy(p))
-                    .collect::<Vec<_>>()
-                    .join(";");
+                let title = rejoin(rest).into_owned();
                 // Wayland messages are limited to 4096 bytes; a longer
                 // title would get the window disconnected.
                 self.title = Some(truncate(title, MAX_TITLE_CHARS));

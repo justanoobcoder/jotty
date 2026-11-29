@@ -602,7 +602,7 @@ impl Grid {
 
     /// Adds a trimmed copy of `row` to the history, dropping the oldest row
     /// when it is full.
-    pub fn push_history(&mut self, row: &Row) {
+    fn push_history(&mut self, row: &Row) {
         self.scrolled += 1;
         if self.max_history == 0 {
             return;
