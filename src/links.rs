@@ -49,6 +49,8 @@ impl Detector {
             .map(|k| {
                 k.iter()
                     .map(|e| e.trim_start_matches('.').to_lowercase())
+                    // An empty one would make every `name.` a file.
+                    .filter(|e| !e.is_empty())
                     .collect()
             })
             .collect();
@@ -577,6 +579,14 @@ mod tests {
     /// Resolves paths as if every file existed under `/home/u`.
     fn exists(path: &str) -> Option<String> {
         Some(format!("/home/u/{path}"))
+    }
+
+    #[test]
+    fn empty_extensions_are_ignored() {
+        let d = Detector::try_new(&[vec!["".into(), ".".into()]], &[]).unwrap();
+        let mut t = Terminal::new(80, 1, 0);
+        t.feed(b"see foo. and bar.");
+        assert!(d.link_at(t.screen(), p(0, 5), exists).is_none());
     }
 
     #[test]

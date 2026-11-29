@@ -491,7 +491,7 @@ mod tests {
         let empty_command = request(Some(&[])).encode();
         assert_eq!(decode(&empty_command), Err(DecodeError::Malformed));
 
-        let mut trailing = bytes.clone();
+        let mut trailing = bytes;
         trailing.push(0);
         assert_eq!(decode(&trailing), Err(DecodeError::Malformed));
 
