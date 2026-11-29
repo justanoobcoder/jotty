@@ -350,7 +350,7 @@ pub struct Fonts {
     shaping: Vec<Option<Option<ShapingFace>>>,
     /// Words shaped so far, by a hash of their text, cells and style
     /// (`None`: shaping changes none of their glyphs).
-    shaped: HashMap<u64, Option<Rc<Shaped>>>,
+    shaped: foldhash::HashMap<u64, Option<Rc<Shaped>>>,
     /// Shape with the features that make ligatures.
     ligatures: bool,
     /// Font files mapped so far, shared by the faces and styles in them.
@@ -389,7 +389,7 @@ impl Fonts {
             synthetic: Vec::new(),
             sources: Vec::new(),
             shaping: Vec::new(),
-            shaped: HashMap::new(),
+            shaped: foldhash::HashMap::default(),
             ligatures,
             files: HashMap::new(),
             loaded: HashMap::new(),
@@ -747,7 +747,7 @@ impl Fonts {
     /// every cell's glyph as it is. Without ligatures, only words with
     /// clusters or letters that join their neighbors need shaping.
     pub fn shape(&mut self, text: &str, starts: &[usize], style: Style) -> Option<Rc<Shaped>> {
-        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        use std::hash::BuildHasher;
         // ASCII has no clusters and no joining letters.
         if !self.ligatures && text.is_ascii() {
             return None;
@@ -758,7 +758,7 @@ impl Fonts {
         {
             return None;
         }
-        let key = BuildHasherDefault::<DefaultHasher>::default().hash_one((text, starts, style));
+        let key = foldhash::fast::FixedState::default().hash_one((text, starts, style));
         if let Some(shaped) = self.shaped.get(&key) {
             return shaped.clone();
         }

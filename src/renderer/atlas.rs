@@ -2,8 +2,11 @@
 //! rasterized on demand while a frame is built. Where the pixels live (a GL
 //! texture or plain memory) is up to the renderer.
 
-use std::collections::HashMap;
+use std::hash::BuildHasher;
 use std::rc::Rc;
+
+use foldhash::HashMap;
+use foldhash::fast::FixedState;
 
 use super::{GlyphCache, GlyphInfo};
 use crate::font::{self, Fonts, Glyph, Style};
@@ -111,7 +114,7 @@ impl Atlas {
             color_packer: Packer::new(color_size),
             max_size: max_size.max(size),
             color_max_size: color_max_size.max(color_size),
-            glyphs: HashMap::new(),
+            glyphs: HashMap::default(),
             overflowed: false,
             retrying: false,
             generation: 0,
@@ -259,8 +262,7 @@ impl<S: FnMut(u32, u32, u32, &Glyph)> GlyphCache for Cache<'_, S> {
     }
 
     fn cluster(&mut self, text: &str, style: Style, wide: bool) -> Option<GlyphInfo> {
-        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-        let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(text);
+        let hash = FixedState::default().hash_one(text);
         self.cached(GlyphKey::Cluster(hash, style, wide), |fonts| {
             fonts.rasterize_cluster(text, style, wide)
         })
