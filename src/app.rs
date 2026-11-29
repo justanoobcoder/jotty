@@ -111,7 +111,7 @@ use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
 use crate::terminal::{
     ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MouseEncoding, MouseMode,
-    Notification, Terminal,
+    Notification, Screen, Terminal,
 };
 use crate::vi::{self, ViMode};
 use crate::watch;
@@ -162,6 +162,49 @@ impl Search {
             ""
         };
         format!("search{status}: {}", self.query)
+    }
+
+    /// Moves to the next match in `direction` from the current one (or from
+    /// where the search started), wrapping around at the ends.
+    /// `inclusive` keeps the current match if it still matches: the query
+    /// changed. Returns the new match, `Some(None)` when the query matches
+    /// nothing any more, or `None` when nothing changed.
+    fn step(
+        &mut self,
+        screen: &Screen,
+        direction: Direction,
+        inclusive: bool,
+    ) -> Option<Option<(Point, Point)>> {
+        if inclusive
+            && self.found.is_none()
+            && self
+                .failed
+                .as_ref()
+                .is_some_and(|failed| self.query.starts_with(failed.as_str()))
+        {
+            // Typing on after a miss: every keystroke would scan the whole
+            // history again for nothing.
+            return None;
+        }
+        let (from, keep) = match self.found {
+            Some(found) => (found.0, inclusive),
+            None => (self.origin, false),
+        };
+        match search::find_wrapping(screen, &self.query, from, direction, keep) {
+            Some(found) => {
+                self.found = Some(found);
+                self.failed = None;
+                Some(Some(found))
+            }
+            // Moving past the last match keeps it; a changed query that
+            // matches nothing clears it.
+            None if inclusive => {
+                self.found = None;
+                self.failed = (!self.query.is_empty()).then(|| self.query.clone());
+                Some(None)
+            }
+            None => None,
+        }
     }
 }
 
@@ -2181,44 +2224,18 @@ impl TermWindow {
         self.request_redraw();
     }
 
-    /// Moves to the next match in `direction` from the current one (or from
-    /// where the search started), wrapping around at the ends, selecting it
-    /// and scrolling it into view. `inclusive` keeps the current match if
-    /// it still matches: the query changed.
+    /// Steps the search (see [`Search::step`]), selecting the match and
+    /// scrolling it into view.
     fn search_step(&mut self, direction: Direction, inclusive: bool) {
         let Some(search) = &mut self.search else {
             return;
         };
-        if inclusive
-            && search.found.is_none()
-            && search
-                .failed
-                .as_ref()
-                .is_some_and(|failed| search.query.starts_with(failed.as_str()))
-        {
-            // Typing on after a miss: every keystroke would scan the whole
-            // history again for nothing.
-            return;
-        }
-        let screen = self.term.screen();
-        let (from, inclusive) = match search.found {
-            Some(found) => (found.0, inclusive),
-            None => (search.origin, false),
-        };
-        match search::find_wrapping(screen, &search.query, from, direction, inclusive) {
-            Some(found) => {
-                search.found = Some(found);
-                search.failed = None;
+        match search.step(self.term.screen(), direction, inclusive) {
+            Some(Some(found)) => {
                 self.selection = Some(Selection::span(found.0, found.1, Unit::Word));
                 self.term.screen_mut().show_line(found.0.line);
             }
-            // Moving past the last match keeps it; a changed query that
-            // matches nothing clears it.
-            None if inclusive => {
-                search.found = None;
-                search.failed = (!search.query.is_empty()).then(|| search.query.clone());
-                self.selection = None;
-            }
+            Some(None) => self.selection = None,
             None => {}
         }
     }
@@ -5720,6 +5737,34 @@ fn copied_notice(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_query_that_never_matched_isnt_searched_for_again() {
+        let mut term = Terminal::new(10, 3, 100);
+        term.feed(b"abc");
+        let mut search = Search {
+            query: "z".into(),
+            found: None,
+            failed: None,
+            direction: Direction::Older,
+            origin: Point { line: 2, col: 9 },
+        };
+        assert_eq!(
+            search.step(term.screen(), Direction::Older, true),
+            Some(None)
+        );
+        assert_eq!(search.failed.as_deref(), Some("z"));
+        // Typing on doesn't search.
+        search.query.push('z');
+        assert_eq!(search.step(term.screen(), Direction::Older, true), None);
+        // A query that matches again does.
+        search.query = "b".into();
+        let found = search.step(term.screen(), Direction::Older, true);
+        assert_eq!(
+            found,
+            Some(Some((Point { line: 0, col: 1 }, Point { line: 0, col: 1 })))
+        );
+    }
 
     #[test]
     fn copied_notice_counts_lines_or_characters() {
