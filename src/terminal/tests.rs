@@ -1877,6 +1877,29 @@ fn text_written_over_a_sixel_image_cuts_its_cells_out() {
 }
 
 #[test]
+fn text_cuts_sixel_images_moved_down_or_resized() {
+    let mut t = term(10, 6);
+    t.screen_mut().set_cell_size(10, 20);
+    t.feed(SIXEL);
+    // Text below the image leaves it alone.
+    t.feed(b"\x1b[6;1Hbelow");
+    assert_eq!(t.screen().graphics().placements().len(), 1);
+    // Scrolled down two rows (SD), it is cut where text is written.
+    t.feed(b"\x1b[2T\x1b[4;1Hx");
+    assert_eq!(t.screen().graphics().placements()[0].line, 2);
+    assert_ne!(t.screen().graphics().placements()[0].source, [0, 0, 20, 36]);
+
+    let mut t = term(10, 6);
+    t.screen_mut().set_cell_size(10, 20);
+    t.feed(SIXEL);
+    t.feed(b"\x1b[6;1Hbelow");
+    // Smaller cells: the image now spans four rows.
+    t.screen_mut().set_cell_size(10, 10);
+    t.feed(b"\x1b[4;1Hx");
+    assert_ne!(t.screen().graphics().placements()[0].source, [0, 0, 20, 36]);
+}
+
+#[test]
 fn sixel_image_replaces_the_sixel_images_it_covers() {
     let mut t = term(10, 4);
     t.screen_mut().set_cell_size(10, 20);

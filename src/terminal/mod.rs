@@ -1581,7 +1581,7 @@ impl Screen {
         let size = (width.max(1), height.max(1));
         self.cell_size = size;
         for graphics in &mut self.graphics {
-            graphics.cell = size;
+            graphics.set_cell(size);
         }
         self.dirty = true;
     }

@@ -401,10 +401,11 @@ pub struct Graphics {
     /// The next id to try for an image transmitted with only a number.
     next_id: u32,
     /// The cell size in pixels, which sizes placements in cells.
-    pub cell: (u32, u32),
-    /// Whether a placement may be a sixel image; false only when none is,
-    /// so that writing text needn't look for them.
-    may_have_sixels: bool,
+    cell: (u32, u32),
+    /// No sixel placement reaches this line or below it (`i64::MIN`: there
+    /// is none), so that writing text needn't look for them. It may be
+    /// further down than the placements, but not above them.
+    sixel_end: i64,
 }
 
 impl Default for Graphics {
@@ -415,7 +416,7 @@ impl Default for Graphics {
             loading: None,
             next_id: 1 << 31,
             cell: (10, 20),
-            may_have_sixels: false,
+            sixel_end: i64::MIN,
         }
     }
 }
@@ -461,7 +462,16 @@ impl Graphics {
     /// Whether a placement may be a sixel image; false when none is.
     #[must_use]
     pub fn may_have_sixels(&self) -> bool {
-        self.may_have_sixels
+        self.sixel_end != i64::MIN
+    }
+
+    /// Sets the cell size in pixels, which sizes placements in cells.
+    pub fn set_cell(&mut self, cell: (u32, u32)) {
+        self.cell = cell;
+        // Placements span other lines now: found again on the next scan.
+        if self.may_have_sixels() {
+            self.sixel_end = i64::MAX;
+        }
     }
 
     /// Handles a command: the APC body after the `G`.
@@ -738,7 +748,7 @@ impl Graphics {
         self.erase_sixels(placement.lines(cell), placement.columns(cell));
         placement.image = self.store(&Command::default(), width, height, image.pixels);
         self.push(placement);
-        self.may_have_sixels = true;
+        self.sixel_end = self.sixel_end.max(placement.lines(cell).end);
         placement.size_in_cells(cell)
     }
 
@@ -746,7 +756,8 @@ impl Graphics {
     /// text or another sixel image written there replaces them. What is
     /// left of an image stays, in up to four pieces.
     pub fn erase_sixels(&mut self, lines: Range<i64>, columns: Range<usize>) {
-        if !self.may_have_sixels {
+        // Text is mostly written below the images, which are higher up.
+        if lines.start >= self.sixel_end {
             return;
         }
         let cell = self.cell;
@@ -759,16 +770,19 @@ impl Graphics {
             let (l, c) = (p.lines(cell), p.columns(cell));
             lines.start < l.end && columns.start < c.end
         };
-        self.may_have_sixels = false;
+        let mut end = i64::MIN;
         let mut hit = false;
         for p in &self.placements {
-            self.may_have_sixels |= p.sixel;
+            if p.sixel {
+                end = end.max(p.lines(cell).end);
+            }
             if overlaps(p) {
                 hit = true;
                 break;
             }
         }
         if !hit {
+            self.sixel_end = end;
             return;
         }
         let mut kept = Vec::with_capacity(self.placements.len() + 3);
@@ -798,6 +812,13 @@ impl Graphics {
         self.placements = kept;
         let excess = self.placements.len().saturating_sub(MAX_PLACEMENTS);
         self.placements.drain(..excess);
+        self.sixel_end = self
+            .placements
+            .iter()
+            .filter(|p| p.sixel)
+            .map(|p| p.lines(cell).end)
+            .max()
+            .unwrap_or(i64::MIN);
         if cut || excess > 0 {
             self.drop_unreachable();
         }
@@ -903,6 +924,9 @@ impl Graphics {
     /// those that leave it.
     pub fn scroll(&mut self, top: i64, bottom: i64, n: i64) {
         let cell = self.cell;
+        if n < 0 && self.sixel_end > top {
+            self.sixel_end = self.sixel_end.saturating_sub(n);
+        }
         let before = self.placements.len();
         self.placements.retain_mut(|p| {
             if p.is_virtual || !(top..=bottom).contains(&p.line) {
@@ -919,6 +943,9 @@ impl Graphics {
     /// Moves every placement whose top row is at or below `from` by
     /// `delta` rows.
     pub fn shift(&mut self, from: i64, delta: i64) {
+        if delta > 0 && self.sixel_end > from {
+            self.sixel_end = self.sixel_end.saturating_add(delta);
+        }
         for p in &mut self.placements {
             if p.line >= from {
                 p.line += delta;
