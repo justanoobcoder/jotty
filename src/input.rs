@@ -575,20 +575,27 @@ fn key_number(key: &Key) -> Option<u32> {
 /// end bracketed paste early, and normalizes newlines to carriage returns.
 #[must_use]
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
-    let cleaned: String = text
-        .replace("\r\n", "\r")
-        .chars()
-        .map(|c| if c == '\n' { '\r' } else { c })
-        .filter(|&c| !bracketed || c != '\x1b')
-        .collect();
+    // One pass over the bytes, as pastes can be large: the characters it
+    // changes are ASCII, which no byte of another UTF-8 character equals.
+    let mut out = Vec::with_capacity(text.len() + 12);
     if bracketed {
-        let mut out = b"\x1b[200~".to_vec();
-        out.extend_from_slice(cleaned.as_bytes());
-        out.extend_from_slice(b"\x1b[201~");
-        out
-    } else {
-        cleaned.into_bytes()
+        out.extend_from_slice(b"\x1b[200~");
     }
+    let mut after_cr = false;
+    for &byte in text.as_bytes() {
+        match byte {
+            // \r\n became \r already.
+            b'\n' if after_cr => {}
+            b'\n' => out.push(b'\r'),
+            0x1b if bracketed => {}
+            _ => out.push(byte),
+        }
+        after_cr = byte == b'\r';
+    }
+    if bracketed {
+        out.extend_from_slice(b"\x1b[201~");
+    }
+    out
 }
 
 /// A button as the mouse protocols number them; the wheel counts as four
@@ -1429,5 +1436,11 @@ mod tests {
             encode_paste("x\x1b[201~y", /* bracketed= */ true),
             b"\x1b[200~x[201~y\x1b[201~"
         );
+        assert_eq!(
+            encode_paste("é\r\r\nü\n", /* bracketed= */ false),
+            "é\r\rü\r".as_bytes()
+        );
+        // ESC is kept without bracketed paste.
+        assert_eq!(encode_paste("\x1b\n", /* bracketed= */ false), b"\x1b\r");
     }
 }
