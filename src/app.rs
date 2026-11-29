@@ -4852,14 +4852,18 @@ impl TermWindow {
         {
             log::debug!("cannot set cursor: {e}");
         }
-        if matches!(event.kind, PointerEventKind::Motion { .. })
-            && (shared.modifiers.ctrl || self.hovered_link.is_some())
-        {
-            // Motion within a cell can't change the link under it.
-            let cell = self.point_at(event.position);
-            if self.hover_cell != Some(cell) {
-                self.hover_cell = Some(cell);
-                self.update_hovered_link(shared);
+        if matches!(event.kind, PointerEventKind::Motion { .. }) {
+            if shared.modifiers.ctrl || self.hovered_link.is_some() {
+                // Motion within a cell can't change the link under it.
+                let cell = self.point_at(event.position);
+                if self.hover_cell != Some(cell) {
+                    self.hover_cell = Some(cell);
+                    self.update_hovered_link(shared);
+                }
+            } else {
+                // Not tracked: the cell it was in tells nothing once Ctrl
+                // is pressed again.
+                self.hover_cell = None;
             }
         }
         match &event.kind {
