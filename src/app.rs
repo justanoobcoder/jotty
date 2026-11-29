@@ -2474,6 +2474,22 @@ impl TermWindow {
         }
     }
 
+    /// Tells the shell about a click at `point` of its prompt, if it asked
+    /// for clicks there (OSC 133;A;click_events), so it can move its cursor
+    /// to the click.
+    fn click_prompt(&mut self, shared: &Shared, point: Point) {
+        let modifiers = shared.modifiers;
+        if modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.logo {
+            return;
+        }
+        let Ok(row) = usize::try_from(point.line) else {
+            return;
+        };
+        if let Some(click) = self.term.screen().prompt_click(row, point.col) {
+            self.send(&click);
+        }
+    }
+
     /// A selection of the whole command output under `point`, for a
     /// Ctrl+double click.
     fn output_selection(&self, point: Point) -> Option<Selection> {
@@ -5057,7 +5073,9 @@ impl TermWindow {
                 if matches!(self.fs_wait, Some((_, FsWait::Drag { .. }))) {
                     self.cancel_fs_wait();
                 }
-                if let Some(link) = self.ctrl_press.take().and_then(|press| press.link) {
+                let ctrl_press = self.ctrl_press.take();
+                let ctrl_pressed = ctrl_press.is_some();
+                if let Some(link) = ctrl_press.and_then(|press| press.link) {
                     self.open_link(&link);
                 }
                 self.selecting = false;
@@ -5065,6 +5083,10 @@ impl TermWindow {
                     self.selection = None;
                     if std::mem::take(&mut self.shift_press) {
                         self.shift_mark = Some(self.cell_start(selection.range().0));
+                    } else if !ctrl_pressed && let Some((_, point, 1)) = self.last_click {
+                        // A plain click that didn't drag: the shell may
+                        // move its cursor there.
+                        self.click_prompt(shared, point);
                     }
                 }
                 self.set_primary(shared);

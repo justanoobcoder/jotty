@@ -39,3 +39,5 @@ with the middle button anyway.
   other applications.
 - Ctrl+double click selects a
   [command's output](shell-integration.md#command-output).
+- A click in fish's command line moves its cursor there
+  ([shell integration](shell-integration.md#clicking-in-the-command-line)).

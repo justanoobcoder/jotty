@@ -54,7 +54,9 @@ the output a Ctrl+double click selects, and `Screen::scroll_to_prompt` to
 find the prompts it scrolls between. Since a row keeps only its last mark,
 a one-row prompt reads as its command line (`B`, or `C` when the output
 starts on the same row); such a row starts a prompt unless the marked row
-above it holds that prompt's `A`.
+above it holds that prompt's `A`. `Screen::prompt_click` finds the prompt
+the cursor is at in the same way, for clicks at the prompt (OSC 133;A
+`click_events`).
 
 A `Cell` is 16 bytes, since the grid and its history hold millions of them
 and printing and scrolling are bound by writing them. It is a `char`,

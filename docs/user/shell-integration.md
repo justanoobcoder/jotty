@@ -8,7 +8,9 @@ jotty can:
 - copy or open the last command's output,
 - [notify you](notifications.md#long-commands) when a long command
   finishes,
-- give input methods just your command line, without the prompt.
+- give input methods just your command line, without the prompt,
+- move the cursor in your command line to where you click, in shells that
+  ask for it (fish 4.0 and later).
 
 ## Setting it up
 
@@ -45,6 +47,15 @@ function __jotty_output_start --on-event fish_preexec
     printf '\e]133;C\a'
 end
 ```
+
+### Clicking in the command line
+
+fish 4.0 and later asks jotty to tell it about clicks at its prompt
+(`click_events=1` in its `OSC 133 ; A` mark, as in kitty). A click in the
+command line then moves the cursor there; a click in fish's list of
+completions picks one. Only a plain click counts: dragging still selects
+text, and clicks with Ctrl or Shift do what they always do. bash and zsh
+don't ask for clicks, so a click there only clears the selection.
 
 Shell integration doesn't work inside zellij or tmux, which don't pass
 these marks on to jotty.

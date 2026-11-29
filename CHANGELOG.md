@@ -8,6 +8,7 @@ CHANGELOG
 - Programs such as Vim can tell Ctrl+Enter, Shift+Enter, Ctrl+Tab and similar keys apart from the plain key, with xterm's `modifyOtherKeys`
 - On Cyrillic, Greek and other non-Latin keyboard layouts, programs that use the kitty keyboard protocol and ask for alternate keys can tell which Latin letter a key stands for, for shortcuts such as Ctrl+C
 - Programs can ask for the mouse position in pixels instead of cells, for smoother dragging, and for the older urxvt and UTF-8 mouse formats
+- Clicking in fish's command line moves the cursor there, and clicking a completion in its list picks it
 - Sixel images support xterm's display mode, which draws them at the top left of the screen, and the mode that leaves the cursor to the right of an image
 
 ### Fixes
