@@ -60,7 +60,16 @@ command's output needs `A` (where it ends) and `C`, or `B` for a one-row
 command line (where it starts). Scrolling between prompts needs `A` or
 `B`; with only `B`, a prompt of several rows is shown from its command
 line. Long-command notifications need `C` and `D`. The text reported to
-input methods starts after `B`.
+input methods starts after `B`. An `A` with kitty's `click_events=1` or
+`click_events=2` asks for clicks at the prompt; an `A` without it stops
+them, except a secondary prompt's (`k=s`), and a reset forgets it.
+A plain left click (no modifier, no drag, the program not tracking the
+mouse) is then sent as an SGR press, `CSI < 0 ; x ; y M` from 1, when the
+cursor is visible on the normal screen and at a prompt (the nearest mark
+at or above its row is `A` or `B`, not `C`) and the click is on or below
+that prompt's first row;
+with `click_events=2`, `y` counts from that row. As in kitty, no release
+follows, and shells that don't ask get nothing (no arrow keys are faked).
 
 **The editor.** Command output opened in `terminal.editor` is written as
 plain text to a file in `$XDG_RUNTIME_DIR` that only the user can read, and
