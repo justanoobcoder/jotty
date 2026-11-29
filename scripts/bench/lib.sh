@@ -3,7 +3,7 @@
 # start each one with a command. Source it; don't run it.
 #
 # A terminal is given as `KIND[@BINARY]`, optionally labeled `LABEL=KIND[@BINARY]`:
-#   jotty-cpu jotty-gpu foot kitty ghostty alacritty rio-cpu rio-gpu
+#   jotty-cpu jotty-gpu foot kitty ghostty alacritty rio-cpu rio-gpu wezterm
 # BINARY defaults to the program on PATH. For example, to compare a jotty
 # build with the installed one in the same rounds:
 #   new=jotty-cpu@./result/bin/jotty jotty-cpu
@@ -20,7 +20,7 @@ BENCH_TIMEOUT=${BENCH_TIMEOUT:-300}
 
 # Used by the scripts that source this file.
 # shellcheck disable=SC2034
-DEFAULT_TERMINALS=(jotty-cpu jotty-gpu foot kitty ghostty alacritty rio-cpu rio-gpu)
+DEFAULT_TERMINALS=(jotty-cpu jotty-gpu foot kitty ghostty alacritty rio-cpu rio-gpu wezterm)
 
 # Writes every terminal's config into $1.
 write_configs() {
@@ -96,6 +96,19 @@ hide-if-single = true
 use-cpu = $cpu
 EOF
     done
+    cat >"$dir/wezterm.lua" <<EOF
+local wezterm = require 'wezterm'
+return {
+  font = wezterm.font("$FONT"),
+  font_size = $FONT_SIZE,
+  window_background_opacity = $OPACITY,
+  scrollback_lines = $SCROLLBACK,
+  hide_tab_bar_if_only_one_tab = true,
+  window_close_confirmation = "NeverPrompt",
+  exit_behavior = "Close",
+  check_for_updates = false,
+}
+EOF
     # jotty applies its overrides over any config; start from none.
     mkdir -p "$dir/jotty-state"
 }
@@ -142,6 +155,7 @@ launch() {
             "${run[@]}" "${bin:-ghostty}" --config-default-files=false \
                 --config-file="$dir/ghostty.conf" -e "$@" ;;
         alacritty) "${run[@]}" "${bin:-alacritty}" --config-file "$dir/alacritty.toml" -e "$@" ;;
+        wezterm) "${run[@]}" "${bin:-wezterm}" --config-file "$dir/wezterm.lua" start --always-new-process -- "$@" ;;
         rio-cpu | rio-gpu) RIO_CONFIG_HOME="$dir/$kind" "${run[@]}" "${bin:-rio}" -e "$@" ;;
         *)
             echo "unknown terminal: $kind" >&2
