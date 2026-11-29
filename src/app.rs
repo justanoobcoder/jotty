@@ -389,7 +389,7 @@ pub struct App {
 
 /// The Wayland globals, the seat's devices and the state that goes with
 /// them, the config, and the session bus: what all windows share.
-pub struct Shared {
+struct Shared {
     qh: QueueHandle<App>,
     loop_handle: LoopHandle<'static, App>,
     conn: Connection,
@@ -462,7 +462,7 @@ pub struct Shared {
 
 /// The state of one terminal window: its Wayland objects, the terminal and
 /// the child behind it, input, selection and rendering.
-pub struct TermWindow {
+struct TermWindow {
     id: WindowId,
     qh: QueueHandle<App>,
     loop_handle: LoopHandle<'static, App>,

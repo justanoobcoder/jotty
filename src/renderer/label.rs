@@ -86,7 +86,8 @@ impl Label {
     /// Mixes `color` into the pixel at `(x, y)` by `coverage`.
     fn blend(&mut self, x: i32, y: i32, color: Rgb, coverage: u8) {
         let a = u32::from(coverage);
-        let premultiplied = |c: u8| (u32::from(c) * a / 255) as u8;
+        // Rounded, as the CPU renderer does.
+        let premultiplied = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
         self.over(
             x,
             y,
@@ -108,7 +109,7 @@ impl Label {
         let i = ((y as u32 * self.width + x as u32) * 4) as usize;
         let keep = 255 - u32::from(src[3]);
         for (dst, src) in self.pixels[i..i + 4].iter_mut().zip(src) {
-            *dst = (u32::from(src) + u32::from(*dst) * keep / 255).min(255) as u8;
+            *dst = (u32::from(src) + (u32::from(*dst) * keep + 127) / 255).min(255) as u8;
         }
     }
 }

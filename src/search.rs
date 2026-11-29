@@ -63,7 +63,7 @@ pub fn find_wrapping(
 /// query has an uppercase letter, and compares the first character of
 /// each cell (combining marks are ignored). Returns the first and last
 /// cell.
-pub fn find(
+fn find(
     screen: &Screen,
     query: &str,
     from: Point,

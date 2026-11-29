@@ -571,7 +571,8 @@ impl Renderer {
         let [r, g, b] = theme.background.to_f32();
         let a = theme.opacity;
         // SAFETY: the context is current; every object used was made by `try_new` and lives as long as
-        // the renderer, and the vertex slice outlives the upload.
+        // the renderer. The vertex bytes view `batch.vertices`, which outlives the upload: f32 has no
+        // padding and any byte is a valid u8, and the length is in bytes (4 per f32).
         unsafe {
             gl.viewport(0, 0, w as i32, h as i32);
             gl.clear_color(r * a, g * a, b * a, a);

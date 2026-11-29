@@ -120,10 +120,10 @@ fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), &'static str> {
     let mut reader = decoder.read_info().map_err(|_| BAD_PNG)?;
     let mut buf = vec![0; reader.output_buffer_size().ok_or("the PNG is too large")?];
     let info = reader.next_frame(&mut buf).map_err(|_| BAD_PNG)?;
-    let pixels = &buf[..info.buffer_size()];
-    let rgba: Vec<u8> = match info.color_type {
-        png::ColorType::Rgba => pixels.to_vec(),
-        png::ColorType::GrayscaleAlpha => pixels
+    buf.truncate(info.buffer_size());
+    let mut rgba: Vec<u8> = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::GrayscaleAlpha => buf
             .as_chunks::<2>()
             .0
             .iter()
@@ -131,7 +131,6 @@ fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), &'static str> {
             .collect(),
         _ => return Err("unsupported PNG color type"),
     };
-    let mut rgba = rgba;
     for px in rgba.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         for c in &mut px[..3] {
