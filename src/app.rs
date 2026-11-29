@@ -1983,11 +1983,7 @@ impl TermWindow {
     fn start_hints(&mut self, shared: &mut Shared, lookup: Lookup) {
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
-        let check = |text: &str| -> Option<(PathBuf, FileKind)> {
-            let path = self.full_path(text, &cwd)?;
-            let kind = self.looked_up(&path, &wanted)?;
-            Some((path, kind))
-        };
+        let check = |text: &str| self.resolve_path(text, &cwd, &wanted);
         let targets = hints::find(
             self.term.screen(),
             &shared.links,
@@ -2100,11 +2096,7 @@ impl TermWindow {
         // Like the labels, off the event loop.
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
-        let resolve = |text: &str| -> Option<(PathBuf, FileKind)> {
-            let path = self.full_path(text, &cwd)?;
-            let kind = self.looked_up(&path, &wanted)?;
-            Some((path, kind))
-        };
+        let resolve = |text: &str| self.resolve_path(text, &cwd, &wanted);
         let opens = matches!(action, HintAction::Open | HintAction::Default);
         let (at_line, file) = if opens && target.link.is_none() {
             let at_line = hints::split_line(&target.text)
@@ -2240,6 +2232,23 @@ impl TermWindow {
             origin,
         });
         self.request_redraw();
+    }
+
+    /// Extends the selection to the cell at `position`, as the pointer
+    /// drags it.
+    fn extend_selection_to(&mut self, position: (f64, f64)) {
+        let point = self.point_at(position);
+        if let Some(selection) = &mut self.selection {
+            let before = *selection;
+            selection.extend(
+                self.term.screen(),
+                point,
+                &self.config.terminal.word_delimiters,
+            );
+            if *selection != before {
+                self.request_redraw();
+            }
+        }
     }
 
     /// Steps the search (see [`Search::step`]), selecting the match and
@@ -2652,9 +2661,7 @@ impl TermWindow {
     ) -> Option<links::Found<(PathBuf, FileKind)>> {
         let cwd = OnceCell::new();
         links::path_at(self.term.screen(), point, |text| {
-            let path = self.full_path(text, &cwd)?;
-            let kind = self.looked_up(&path, wanted)?;
-            Some((path, kind))
+            self.resolve_path(text, &cwd, wanted)
         })
     }
 
@@ -2673,6 +2680,20 @@ impl TermWindow {
         // Without `.` components or a trailing `/`, which some
         // applications don't take in a URI.
         Some(path.components().collect())
+    }
+
+    /// The file `text` names and what it is, from the lookups done for the
+    /// request under way (see [`TermWindow::full_path`] and
+    /// [`TermWindow::looked_up`]).
+    fn resolve_path(
+        &self,
+        text: &str,
+        cwd: &OnceCell<Option<PathBuf>>,
+        wanted: &RefCell<HashSet<PathBuf>>,
+    ) -> Option<(PathBuf, FileKind)> {
+        let path = self.full_path(text, cwd)?;
+        let kind = self.looked_up(&path, wanted)?;
+        Some((path, kind))
     }
 
     /// What `path` is, from the lookups done for the request under way;
@@ -2850,8 +2871,7 @@ impl TermWindow {
             start.max(end),
             MAX_FILE_MARKS.saturating_sub(self.file_marks.len()),
             |text| {
-                let path = self.full_path(text, &cwd)?;
-                let kind = self.looked_up(&path, &wanted)?;
+                let (path, kind) = self.resolve_path(text, &cwd, &wanted)?;
                 Some((path, kind == FileKind::Dir))
             },
         );
@@ -4883,18 +4903,7 @@ impl TermWindow {
                 self.update_hovered_link(shared);
             }
             PointerEventKind::Motion { .. } if self.mark_sweep.is_some() => {
-                let point = self.point_at(event.position);
-                if let Some(selection) = &mut self.selection {
-                    let before = *selection;
-                    selection.extend(
-                        self.term.screen(),
-                        point,
-                        &self.config.terminal.word_delimiters,
-                    );
-                    if *selection != before {
-                        self.request_redraw();
-                    }
-                }
+                self.extend_selection_to(event.position);
             }
             PointerEventKind::Motion { .. } if self.ctrl_press.is_some() => {
                 let press = self
@@ -4916,18 +4925,7 @@ impl TermWindow {
             // A drag that started as a selection stays one, even if
             // Shift goes up on the way.
             PointerEventKind::Motion { .. } if self.selecting => {
-                let point = self.point_at(event.position);
-                if let Some(selection) = &mut self.selection {
-                    let before = *selection;
-                    selection.extend(
-                        self.term.screen(),
-                        point,
-                        &self.config.terminal.word_delimiters,
-                    );
-                    if *selection != before {
-                        self.request_redraw();
-                    }
-                }
+                self.extend_selection_to(event.position);
             }
             PointerEventKind::Motion { .. } if self.reporting_mouse(shared) => {
                 let held = self.held_buttons.last().copied();
