@@ -1,6 +1,7 @@
 //! Choosing `$TERM` for the child: jotty's own terminfo entry when it is
 //! installed, `xterm-256color` otherwise.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// Name of jotty's terminfo entry (`extra/jotty.terminfo`).
@@ -47,6 +48,20 @@ fn contains_entry(dir: &Path, name: &str) -> bool {
     [(first as char).to_string(), format!("{first:02x}")]
         .iter()
         .any(|sub| dir.join(sub).join(name).is_file())
+}
+
+/// What the child's `TERMINFO_DIRS` becomes when its `TERMINFO` is set to
+/// `entry_dir`, jotty's entry: the user's own `TERMINFO`, if another, goes
+/// first so that its entries are still found. `None` leaves it as it is.
+/// An empty entry stands for the system's directories, which a list
+/// replaces otherwise.
+#[must_use]
+pub fn kept_dirs(entry_dir: &Path, user: Option<&OsStr>, dirs: Option<&OsStr>) -> Option<OsString> {
+    let user = user.filter(|user| !user.is_empty() && Path::new(user) != entry_dir)?;
+    let mut list = user.to_os_string();
+    list.push(":");
+    list.push(dirs.unwrap_or_default());
+    Some(list)
 }
 
 /// Where to look for jotty's entry, in order: next to the executable
@@ -102,6 +117,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_users_terminfo_is_kept_in_the_dirs() {
+        let entry = Path::new("/jotty/share/terminfo");
+        let os = |s: &str| Some(OsString::from(s));
+        assert_eq!(kept_dirs(entry, None, None), None);
+        assert_eq!(
+            kept_dirs(entry, Some("/jotty/share/terminfo".as_ref()), None),
+            None
+        );
+        assert_eq!(kept_dirs(entry, Some("/mine".as_ref()), None), os("/mine:"));
+        assert_eq!(
+            kept_dirs(entry, Some("/mine".as_ref()), Some("/a:/b".as_ref())),
+            os("/mine:/a:/b")
+        );
     }
 
     #[test]

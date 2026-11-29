@@ -198,14 +198,15 @@ and `TERM_PROGRAM=jotty`. The master is non-blocking:
 
 **`TERM` and terminfo (`terminfo.rs`).** The entry in
 `extra/jotty.terminfo` is `xterm-256color` plus styled and colored
-underlines (`Smulx`, `Setulc`, `Su`), `Tc`, cursor shape and color, and
-`Ms` (OSC 52). With it, programs know what jotty supports without probing
+underlines (`Smulx`, `Setulc`, `Su`), `Tc`, and cursor shape and color;
+`Ms` (OSC 52) comes from `xterm-256color`. With it, programs know what jotty supports without probing
 at startup, which matters behind tools that relay the terminal and swallow
 the probes (`devenv shell` does, so Neovim falls back to plain underlines
 unless `TERM=jotty`). With `term = "auto"`, jotty looks for the compiled
 entry next to its executable (`<prefix>/share/terminfo`, where the Nix
 package and the dev shell put it), then in `$TERMINFO`, `~/.terminfo`,
 `$TERMINFO_DIRS` and the system directories. If it finds one, the child
-gets `TERM=jotty` and `TERMINFO` pointing at that directory; otherwise
+gets `TERM=jotty` and `TERMINFO` pointing at that directory, and a
+`TERMINFO` of the user's own moves to the front of `TERMINFO_DIRS`; otherwise
 `TERM=xterm-256color`. The child also gets `TERM_PROGRAM_VERSION`.
 `tic -x -o ~/.terminfo extra/jotty.terminfo` installs the entry by hand.

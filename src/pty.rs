@@ -8,7 +8,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
-use crate::terminfo::Term;
+use crate::terminfo::{self, Term};
 
 /// Terminal size in cells and pixels, as reported to the child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +105,8 @@ impl Pty {
                 &winsize,
             )
         })?;
+        // Not atomically close-on-exec, but every program jotty starts is
+        // forked on this thread, so none can inherit them in between.
         // SAFETY: openpty succeeded, so both descriptors are valid and ours.
         let (master, slave) =
             unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
@@ -164,6 +166,15 @@ impl Pty {
             });
         }
         if let Some(dir) = &term.terminfo {
+            let var = |name: &str| match env {
+                Some(env) => env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),
+                None => std::env::var_os(name),
+            };
+            let user = var("TERMINFO");
+            let dirs = var("TERMINFO_DIRS");
+            if let Some(dirs) = terminfo::kept_dirs(dir, user.as_deref(), dirs.as_deref()) {
+                command.env("TERMINFO_DIRS", dirs);
+            }
             command.env("TERMINFO", dir);
         }
         // Before spawning: failing after it would leave the child behind.
