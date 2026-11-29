@@ -307,8 +307,8 @@ nothing surprises you.
   see the window lose and regain the focus then.
 - The kitty graphics medium `t=s` removes the shared memory object it is
   given, whichever it is, as kitty does; `t=f` reads any regular file the
-  user can read outside `/proc`, `/sys` and `/dev`, and shows it as an
-  image at most.
+  user can read outside `/proc`, `/sys` and `/dev` (but `/dev/shm`), and
+  shows it as an image at most.
 - OSC 8 hyperlinks open with any URI scheme on Ctrl+click, and the target
   isn't shown first. Only one that starts with `-`, which the launcher would
   take for an option, is refused.

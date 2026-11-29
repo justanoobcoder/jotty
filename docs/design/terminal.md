@@ -115,7 +115,7 @@ size in pixels, from which programs compute the cell size.
 **Decoding images off the event loop.** Reading, decompressing and decoding
 a large image takes long enough to stall every window, so a transmission
 whose payload is over 64 KiB, compressed, a PNG declaring more than 1 MiB
-of pixels, or that names a file or shared memory, is not finished on the
+of RGBA pixels (512×512), or that names a file or shared memory, is not finished on the
 spot: `Terminal::feed_until_decode` stops right after it
 and returns a `graphics::Decode`, and `TermWindow::feed` runs it on a
 thread, pausing that window's pty source and keeping the output read after
