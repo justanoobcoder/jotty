@@ -244,6 +244,8 @@ const MAX_PASTE: usize = 64 << 20;
 const PASTE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a client asking for the selection may take nothing.
 const SELECTION_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many selection writes may wait for their readers at once.
+const MAX_SELECTION_WRITERS: usize = 16;
 /// How long to wait after a frame failed to draw, and how many failures in a
 /// row close the window.
 const DRAW_RETRY: Duration = Duration::from_millis(200);
@@ -5412,13 +5414,29 @@ impl PrimarySelectionSourceHandler for App {
 }
 
 /// Writes selection data to a reader, which may be slow (or be us), without
-/// blocking the event loop.
+/// blocking the event loop. At most `MAX_SELECTION_WRITERS` threads write at
+/// once: a client asking in a loop and never reading would otherwise start
+/// a thread per request.
 fn write_in_background(mut pipe: WritePipe, text: String) {
-    std::thread::spawn(move || {
-        if let Err(e) = write_with_timeout(&mut pipe, text.as_bytes(), SELECTION_WRITE_TIMEOUT) {
-            log::debug!("selection write: {e}");
-        }
-    });
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static WRITERS: AtomicUsize = AtomicUsize::new(0);
+    if WRITERS.fetch_add(1, Ordering::Relaxed) >= MAX_SELECTION_WRITERS {
+        WRITERS.fetch_sub(1, Ordering::Relaxed);
+        return log::debug!("too many selection writes waiting; dropping one");
+    }
+    let spawned = std::thread::Builder::new()
+        .name("selection-write".into())
+        .spawn(move || {
+            if let Err(e) = write_with_timeout(&mut pipe, text.as_bytes(), SELECTION_WRITE_TIMEOUT)
+            {
+                log::debug!("selection write: {e}");
+            }
+            WRITERS.fetch_sub(1, Ordering::Relaxed);
+        });
+    if let Err(e) = spawned {
+        WRITERS.fetch_sub(1, Ordering::Relaxed);
+        log::warn!("cannot write the selection: {e}");
+    }
 }
 
 /// Writes all of `data`, giving up once the reader has taken nothing for
