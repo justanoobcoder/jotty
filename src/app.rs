@@ -3854,11 +3854,23 @@ impl Shared {
         }
         let (sender, receiver) = channel::channel();
         // The source goes away by itself once the thread drops the sender.
-        let inserted = self.loop_handle.insert_source(receiver, |event, _, app| {
-            if let channel::Event::Msg(result) = event {
-                app.shared.bus_connected(result);
-            }
-        });
+        // A thread that dies (panics) without a result closes it: that
+        // counts as failing to connect, or no notification would be shown
+        // again.
+        let mut answered = false;
+        let inserted = self
+            .loop_handle
+            .insert_source(receiver, move |event, _, app| match event {
+                channel::Event::Msg(result) => {
+                    answered = true;
+                    app.shared.bus_connected(result);
+                }
+                channel::Event::Closed if !answered => {
+                    let e = io::Error::other("the connecting thread died");
+                    app.shared.bus_connected(Err(e));
+                }
+                channel::Event::Closed => {}
+            });
         if let Err(e) = inserted {
             log::warn!("cannot watch the session bus connection: {e}");
             return false;

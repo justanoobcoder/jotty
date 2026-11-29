@@ -253,7 +253,9 @@ impl Bus {
 
     fn handle(&mut self, message: Message, events: &mut Vec<Event>) {
         match message.kind {
-            METHOD_RETURN | ERROR if message.reply_serial == self.capabilities => {
+            METHOD_RETURN | ERROR
+                if message.reply_serial.is_some() && message.reply_serial == self.capabilities =>
+            {
                 self.capabilities = None;
                 if message.kind == METHOD_RETURN && message.signature == "as" {
                     match message.body().strings() {
@@ -571,10 +573,13 @@ impl Writer {
         self.buf.extend_from_slice(&value.to_le_bytes());
     }
 
-    /// A string or an object path.
+    /// A string or an object path. D-Bus strings can't hold NUL, which a
+    /// program's text may: it is left out, or the bus would refuse the
+    /// message.
     fn str(&mut self, value: &str) {
-        self.u32(value.len() as u32);
-        self.buf.extend_from_slice(value.as_bytes());
+        let bytes = value.bytes().filter(|&b| b != 0);
+        self.u32(bytes.clone().count() as u32);
+        self.buf.extend(bytes);
         self.buf.push(0);
     }
 
@@ -920,6 +925,13 @@ mod tests {
     fn address_escapes_must_be_hexadecimal() {
         assert_eq!(unescape("a%2fb"), Ok(b"a/b".to_vec()));
         assert!(unescape("%+f").is_err());
+    }
+
+    #[test]
+    fn strings_leave_nul_out() {
+        let mut w = Writer::default();
+        w.str("a\0b");
+        assert_eq!(w.buf, b"\x02\0\0\0ab\0");
     }
 
     #[test]
