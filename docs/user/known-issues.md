@@ -154,6 +154,11 @@ nothing surprises you.
   A shell run inside another (`bash` in fish, `ssh` to a host whose shell
   sends marks) ends the outer command's timing at its own first prompt,
   so the outer one isn't notified.
+- **Clicking in the command line** only works in shells that ask for
+  clicks (`click_events` in `OSC 133 ; A`, as fish 4 does). For other
+  shells jotty doesn't send arrow keys to move the cursor, as kitty does.
+  A click above the prompt, on a prompt that grew taller than the screen,
+  or while scrolled back does nothing.
 - The **bell** only marks an unfocused window urgent; there is no sound or
   visual bell.
 - **Notifications**: kitty's `OSC 99` is not supported, only `OSC 9` and

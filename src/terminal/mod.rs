@@ -543,6 +543,9 @@ pub struct Screen {
     display_offset: usize,
     /// Where the shell's prompt ended (OSC 133;B), as (row, column).
     prompt_end: Option<(usize, usize)>,
+    /// How the shell asked for clicks at its prompt to be reported
+    /// (OSC 133;A;click_events), if it did.
+    click_events: Option<ClickEvents>,
     /// When the running command started (OSC 133;C), and its command line.
     command_start: Option<(Instant, Option<String>)>,
     /// The longest command that finished (OSC 133;D) since the last
@@ -643,6 +646,16 @@ impl ClipboardWrite {
             self.primary = newer.primary;
         }
     }
+}
+
+/// How a shell wants clicks at its prompt reported, with kitty's
+/// `click_events` extension of OSC 133;A.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClickEvents {
+    /// `click_events=1`: rows count from the top of the screen.
+    Absolute,
+    /// `click_events=2`: rows count from the row the prompt starts on.
+    Relative,
 }
 
 /// A command the shell ran, which finished (OSC 133;C, then D).
@@ -823,6 +836,7 @@ impl Screen {
             dirty: true,
             display_offset: 0,
             prompt_end: None,
+            click_events: None,
             command_start: None,
             finished_command: None,
             graphics: Default::default(),
@@ -1562,6 +1576,46 @@ impl Screen {
     pub fn set_default_colors(&mut self, colors: DefaultColors) {
         self.default_cursor_color = colors.cursor;
         self.default_colors = colors;
+    }
+
+    /// What to send the shell for a left click at `row` and `col` of the
+    /// screen, if it asked for clicks at its prompt (OSC 133;A;click_events)
+    /// and the cursor is at one: an SGR mouse press, as kitty sends it.
+    /// `None` while the cursor is hidden, on the alternate screen or in a
+    /// command's output, and for a click above the prompt.
+    #[must_use]
+    pub fn prompt_click(&self, row: usize, col: usize) -> Option<Vec<u8>> {
+        let mode = self.click_events?;
+        if self.alt_active || !self.cursor_visible() || row >= self.rows {
+            return None;
+        }
+        // The row the cursor's prompt starts on, unless output came after
+        // it. A row keeps one mark, so a prompt that ends on the row it
+        // starts on has only its end (B): that row starts it, unless the
+        // start of a taller prompt comes first above it.
+        let rows = &self.grid().rows;
+        let mut start = None;
+        for (i, above) in rows.iter().take(self.cursor.row + 1).enumerate().rev() {
+            match (above.mark, start) {
+                (Some(Mark::Prompt), _) => {
+                    start = Some(i);
+                    break;
+                }
+                (Some(Mark::Input), None) => start = Some(i),
+                (Some(Mark::Output { .. }), None) => return None,
+                (Some(Mark::Input | Mark::Output { .. }), Some(_)) => break,
+                (None, _) => {}
+            }
+        }
+        let start = start?;
+        if row < start {
+            return None;
+        }
+        let line = match mode {
+            ClickEvents::Absolute => row,
+            ClickEvents::Relative => row - start,
+        };
+        Some(format!("\x1b[<0;{};{}M", col + 1, line + 1).into_bytes())
     }
 
     /// The column where user input starts on the cursor row: after the
@@ -3388,7 +3442,18 @@ impl Perform for Screen {
             [b"133", kind, rest @ ..] => {
                 let (row, col) = self.cursor();
                 let mark = match kind.first() {
-                    Some(b'A') => Mark::Prompt,
+                    Some(b'A') => {
+                        // A secondary prompt (`k=s`) continues the command
+                        // line of the primary one, and keeps its setting.
+                        if !rest.contains(&b"k=s".as_slice()) {
+                            self.click_events = rest.iter().find_map(|p| match *p {
+                                b"click_events=1" => Some(ClickEvents::Absolute),
+                                b"click_events=2" => Some(ClickEvents::Relative),
+                                _ => None,
+                            });
+                        }
+                        Mark::Prompt
+                    }
                     Some(b'B') => Mark::Input,
                     Some(b'C') => {
                         // fish sends the command line, URL-encoded.
