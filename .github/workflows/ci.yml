@@ -95,7 +95,7 @@ jobs:
       # Keep in sync with `rust-version` in Cargo.toml.
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked
+      - run: cargo build --locked --all-targets
 
   licenses:
     name: Third-party licenses

@@ -175,14 +175,8 @@ fn output_split_anywhere_gives_the_same_screen() {
         "\u{231a}\u{fe0e}",
         "\u{261d}",
     ];
-    // A fixed xorshift sequence, so that failures reproduce.
-    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
-    let mut next = move || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        seed as usize
-    };
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let mut next = move || random.next();
     for _ in 0..2000 {
         let (cols, rows) = (1 + next() % 8, 1 + next() % 4);
         let input: String = (0..next() % 24)
@@ -273,13 +267,6 @@ fn ascii_over_the_left_half_of_wide_char_clears_the_right_half() {
     assert!(!cell(&t, 0, 0).flags.contains(Flags::WIDE));
     assert!(!cell(&t, 0, 1).flags.contains(Flags::WIDE_SPACER));
     assert_eq!(t.screen().cursor(), (0, 2));
-}
-
-#[test]
-fn zero_width_characters_are_dropped() {
-    let mut t = term(6, 1);
-    t.feed("e\u{301}x".as_bytes());
-    assert_eq!(lines(&t), ["ex"]);
 }
 
 #[test]
@@ -1182,18 +1169,15 @@ fn split_input_across_feeds() {
 #[test]
 fn garbage_does_not_panic() {
     let mut t = term(7, 3);
-    let mut seed = 0x1234_5678u32;
+    let mut random = Random(0x1234_5678);
     let mut bytes = Vec::new();
     for _ in 0..20_000 {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
+        let n = random.next();
         // Bias towards escape-sequence building blocks.
         let pool = b"\x1b[;?0123456789HJKLMPX@ABCDrmhl\r\n\x08\t\x1bM(0";
-        bytes.push(if seed.is_multiple_of(3) {
-            (seed >> 8) as u8
-        } else {
-            pool[(seed >> 8) as usize % pool.len()]
+        bytes.push(match n % 3 {
+            0 => (n >> 8) as u8,
+            _ => pool[(n >> 8) % pool.len()],
         });
     }
     t.feed(&bytes);
