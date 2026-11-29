@@ -1952,15 +1952,11 @@ impl Screen {
             self.graphics_mut()
                 .scroll(line + top as i64, line + bottom as i64, n);
         }
-        if keep {
-            self.prompt_end = self
-                .prompt_end
-                .and_then(|(r, c)| Some((r.checked_sub(scrolled)?, c)));
-            if self.display_offset > 0 {
-                // Keep the scrolled-back view still while output arrives.
-                let max = self.primary.history.len();
-                self.display_offset = (self.display_offset + scrolled).min(max);
-            }
+        self.move_prompt_end(top, bottom, -(n.min(bottom + 1 - top) as isize));
+        if keep && self.display_offset > 0 {
+            // Keep the scrolled-back view still while output arrives.
+            let max = self.primary.history.len();
+            self.display_offset = (self.display_offset + scrolled).min(max);
         }
         self.dirty = true;
     }
@@ -1976,7 +1972,12 @@ impl Screen {
 
     /// The text in rows `top..=bottom` moved down by `n` rows (up when
     /// negative): the prompt's end moves along, or is gone if it left them.
+    /// It is a place on the normal screen, which the alternate one's
+    /// scrolling doesn't move.
     fn move_prompt_end(&mut self, top: usize, bottom: usize, n: isize) {
+        if self.alt_active {
+            return;
+        }
         self.prompt_end = self.prompt_end.and_then(|(row, col)| {
             if !(top..=bottom).contains(&row) {
                 return Some((row, col));

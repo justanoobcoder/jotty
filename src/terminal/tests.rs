@@ -654,6 +654,26 @@ fn prompt_marker_follows_scrolling() {
     assert_eq!(t.screen().input_start(), 2);
 }
 
+#[test]
+fn prompt_marker_follows_a_scrolled_region() {
+    let mut t = term(20, 4);
+    t.feed(b"a\r\nb\r\n$ \x1b]133;B\x07");
+    // Rows 2 to 4 scroll up by one (SU): the prompt row goes up too.
+    t.feed(b"\x1b[2;4r\x1b[S\x1b[2;3H");
+    assert_eq!(t.screen().cursor(), (1, 2));
+    assert_eq!(t.screen().input_start(), 2);
+}
+
+#[test]
+fn the_alternate_screen_leaves_the_prompt_marker_alone() {
+    let mut t = term(20, 4);
+    t.feed(b"a\r\nb\r\n$ \x1b]133;B\x07");
+    // A full-screen program deletes and inserts lines of its own.
+    t.feed(b"\x1b[?1049h\x1b[H\x1b[M\x1b[2L\x1b[?1049l");
+    assert_eq!(t.screen().cursor(), (2, 2));
+    assert_eq!(t.screen().input_start(), 2);
+}
+
 const PROMPT: &str = "\x1b]133;A\x07$ \x1b]133;B\x07";
 
 /// Feeds a prompt, a command and its output as a shell with OSC 133 does.
