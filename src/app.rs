@@ -250,6 +250,9 @@ const DRAW_RETRY: Duration = Duration::from_millis(200);
 const MAX_DRAW_FAILURES: u32 = 50;
 /// How long a jotty handing over its window may take to send its request.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait before accepting other jottys again after an error
+/// (such as running out of file descriptors).
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 const PASTE_MIMES: [&str; 3] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 
 /// The configured cursor style.
@@ -412,6 +415,8 @@ pub struct Shared {
     /// one, with the loop source that reads it.
     bus: Option<(Bus, RegistrationToken)>,
     notifier: Notifier,
+    /// The loop source accepting other jottys, when serving them.
+    server_source: Option<RegistrationToken>,
     text_input_manager: Option<ZwpTextInputManagerV3>,
     background_effect: BackgroundEffectState,
 
@@ -693,6 +698,7 @@ pub fn run(
             activation,
             bus: None,
             notifier: Notifier::new(),
+            server_source: None,
             text_input_manager,
             background_effect,
             config: Rc::new(config),
@@ -4051,15 +4057,34 @@ impl App {
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                         Err(e) => {
-                            // Such as EMFILE; the connection waits in the
-                            // backlog for the next try.
+                            // Such as EMFILE. The connection waits in the
+                            // backlog, which keeps the socket readable:
+                            // trying again at once would spin.
                             log::warn!("cannot accept a jotty: {e}");
-                            break;
+                            app.retry_accepting();
+                            return Ok(PostAction::Disable);
                         }
                     }
                 }
                 Ok(PostAction::Continue)
             });
+        match inserted {
+            Ok(token) => self.shared.server_source = Some(token),
+            Err(e) => log::warn!("cannot serve other jottys: {e}"),
+        }
+    }
+
+    /// Accepts other jottys again after `ACCEPT_RETRY`.
+    fn retry_accepting(&self) {
+        let timer = Timer::from_duration(ACCEPT_RETRY);
+        let inserted = self.shared.loop_handle.insert_source(timer, |_, _, app| {
+            if let Some(token) = app.shared.server_source
+                && let Err(e) = app.shared.loop_handle.enable(&token)
+            {
+                log::warn!("cannot serve other jottys: {e}");
+            }
+            TimeoutAction::Drop
+        });
         if let Err(e) = inserted {
             log::warn!("cannot serve other jottys: {e}");
         }
