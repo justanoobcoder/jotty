@@ -2551,6 +2551,72 @@ fn a_finished_command_is_reported_with_its_exit_code() {
 }
 
 #[test]
+fn a_click_at_the_prompt_goes_to_a_shell_that_asked_for_clicks() {
+    let mut t = term(20, 6);
+    t.feed(b"out\r\n\x1b]133;A;click_events=1\x07$ \x1b]133;B\x07echo hi");
+    let click = |t: &Terminal, row, col| t.screen().prompt_click(row, col);
+    // An SGR press of the left button, counting from 1, from the top of the
+    // screen.
+    assert_eq!(click(&t, 1, 3), Some(b"\x1b[<0;4;2M".to_vec()));
+    // Below the prompt (fish's completion pager), but not above it.
+    assert_eq!(click(&t, 4, 0), Some(b"\x1b[<0;1;5M".to_vec()));
+    assert_eq!(click(&t, 0, 0), None);
+    // Not while a command runs, nor at a prompt that didn't ask.
+    t.feed(b"\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07");
+    assert_eq!(click(&t, 3, 0), None);
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(click(&t, 4, 0), None);
+}
+
+#[test]
+fn prompt_clicks_count_rows_from_the_prompt_in_relative_mode() {
+    let mut t = term(20, 6);
+    t.feed(b"out\r\n\x1b]133;A;click_events=2\x07$ \x1b]133;B\x07echo \\\r\n");
+    // A secondary prompt keeps the mode, and rows count from it.
+    t.feed(b"\x1b]133;A;k=s\x07> \x1b]133;B\x07hi");
+    assert_eq!(
+        t.screen().prompt_click(2, 2),
+        Some(b"\x1b[<0;3;1M".to_vec())
+    );
+    assert_eq!(t.screen().prompt_click(1, 0), None);
+}
+
+#[test]
+fn a_prompt_on_two_rows_starts_at_its_first_row() {
+    let mut t = term(20, 6);
+    // An empty command line, then a prompt with a line of its own above
+    // the command line.
+    let prompt = b"\x1b]133;A;click_events=2\x07~/src\r\n$ \x1b]133;B\x07";
+    t.feed(prompt);
+    t.feed(b"\r\n");
+    t.feed(prompt);
+    assert_eq!(
+        t.screen().prompt_click(2, 0),
+        Some(b"\x1b[<0;1;1M".to_vec())
+    );
+    assert_eq!(
+        t.screen().prompt_click(3, 4),
+        Some(b"\x1b[<0;5;2M".to_vec())
+    );
+    assert_eq!(t.screen().prompt_click(1, 0), None);
+}
+
+#[test]
+fn prompt_clicks_need_the_cursor_on_the_normal_screen() {
+    let mut t = term(20, 4);
+    t.feed(b"\x1b]133;A;click_events=1\x07$ \x1b]133;B\x07");
+    t.feed(b"\x1b[?25l");
+    assert_eq!(t.screen().prompt_click(0, 2), None);
+    t.feed(b"\x1b[?25h\x1b[?1049h");
+    assert_eq!(t.screen().prompt_click(0, 2), None);
+    t.feed(b"\x1b[?1049l");
+    assert!(t.screen().prompt_click(0, 2).is_some());
+    // A reset forgets that the shell asked.
+    t.feed(b"\x1bc");
+    assert_eq!(t.screen().prompt_click(0, 0), None);
+}
+
+#[test]
 fn a_finished_command_is_read_from_the_screen_without_a_command_line() {
     let mut t = term(10, 4);
     // As the bash snippet marks it: B after the prompt, C in PS0.
