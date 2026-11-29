@@ -70,10 +70,12 @@ const DIACRITICS: [char; 297] = [
 
 /// The largest image accepted, in pixels per side.
 const MAX_SIDE: u32 = 10_000;
-/// The largest transmitted or decompressed data accepted.
-const MAX_DATA: usize = 400 << 20;
 /// How much image data a screen keeps before evicting the oldest images.
+/// A single image may not be larger.
 const QUOTA: usize = 320 << 20;
+/// The largest transmitted or decompressed data accepted: an image the
+/// size of the quota.
+const MAX_DATA: usize = QUOTA;
 /// How many images and placements a screen keeps; past that the oldest
 /// go, so that floods of tiny ones can't slow every frame and scroll.
 const MAX_IMAGES: usize = 1024;
@@ -323,16 +325,27 @@ pub struct Decode {
     payload: Vec<u8>,
 }
 
-/// Payloads up to this size, sent directly (`t=d`), are decoded on the
-/// spot: they are quick, and many small images are common.
+/// Payloads up to this size, sent directly (`t=d`) and not compressed,
+/// are decoded on the spot: they are quick, and many small images are
+/// common.
 const SMALL_PAYLOAD: usize = 64 << 10;
+/// The most RGBA bytes a PNG decoded on the spot may hold: a small payload
+/// can still declare a huge image.
+const SMALL_PNG: usize = 1 << 20;
 
 impl Decode {
     /// Whether it is quick enough to do on the event loop: a small image in
-    /// the payload itself, not in a file or shared memory.
+    /// the payload itself, not in a file or shared memory, and not
+    /// compressed.
     #[must_use]
     pub fn is_small(&self) -> bool {
-        self.command.medium == b'd' && self.payload.len() <= SMALL_PAYLOAD
+        let cmd = &self.command;
+        if cmd.medium != b'd' || cmd.compressed || self.payload.len() > SMALL_PAYLOAD {
+            return false;
+        }
+        cmd.format != 100
+            || png_size(&self.payload)
+                .is_some_and(|(w, h)| w as usize * h as usize * 4 <= SMALL_PNG)
     }
 
     /// What to finish the transmission with if [`Decode::run`] never
@@ -935,7 +948,8 @@ impl Graphics {
 }
 
 /// The reply to a command, if it asks for one: commands that name no image
-/// get none, and `q` silences successes (1) or everything (2).
+/// get none, and `q` silences successes (1) or everything (2). An image
+/// sent with only a number that failed has no id to give.
 fn reply(cmd: &Command, result: Result<(), String>) -> Option<String> {
     if cmd.id == 0 && cmd.number == 0 {
         return None;
@@ -945,14 +959,25 @@ fn reply(cmd: &Command, result: Result<(), String>) -> Option<String> {
         Err(e) if cmd.quiet < 2 => e,
         _ => return None,
     };
-    let mut keys = format!("i={}", cmd.id);
-    if cmd.number != 0 {
-        keys.push_str(&format!(",I={}", cmd.number));
-    }
-    if cmd.placement != 0 {
-        keys.push_str(&format!(",p={}", cmd.placement));
-    }
+    let keys = [('i', cmd.id), ('I', cmd.number), ('p', cmd.placement)]
+        .iter()
+        .filter(|&&(_, value)| value != 0)
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<_>>()
+        .join(",");
     Some(format!("\x1b_G{keys};{message}\x1b\\"))
+}
+
+/// The size a base64 PNG declares in its header, read from the first
+/// bytes alone.
+fn png_size(payload: &[u8]) -> Option<(u32, u32)> {
+    // The signature and the header chunk up to the height: 24 bytes.
+    let head = decode_base64(payload.get(..32)?, false).ok()?;
+    if !head.starts_with(b"\x89PNG\r\n\x1a\n") || head.get(12..16)? != b"IHDR" {
+        return None;
+    }
+    let word = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
+    Some((word(16)?, word(20)?))
 }
 
 /// Decodes standard base64, ignoring padding and whitespace.
@@ -1056,6 +1081,16 @@ fn read_from(mut file: File, offset: u64, size: usize) -> Result<Vec<u8>, String
 
 fn read_file(path: &Path, offset: u64, size: usize) -> Result<Vec<u8>, String> {
     use std::os::unix::fs::OpenOptionsExt;
+    // As in kitty: the kernel's and devices' files are not images, and a
+    // remote program could learn about the machine from the replies.
+    // Shared memory in /dev/shm is a temporary directory (`t=t`).
+    let real = path.canonicalize().map_err(|e| format!("EBADF: {e}"))?;
+    let special = ["/proc", "/sys", "/dev"]
+        .iter()
+        .any(|dir| real.starts_with(dir));
+    if special && !real.starts_with("/dev/shm") {
+        return Err("EPERM: not a file for graphics".into());
+    }
     // Without O_NONBLOCK, opening a FIFO waits for a writer, forever if
     // there is none, and the whole terminal hangs. Regular files ignore it.
     let file = OpenOptions::new()
@@ -1102,7 +1137,7 @@ fn decode(cmd: &Command, data: Vec<u8>) -> Result<(u32, u32, Vec<u8>), String> {
     if w == 0 || h == 0 {
         return Err("EINVAL: missing width or height".into());
     }
-    if w > MAX_SIDE || h > MAX_SIDE {
+    if w > MAX_SIDE || h > MAX_SIDE || w as usize * h as usize * 4 > QUOTA {
         return Err("EFBIG: image too large".into());
     }
     let pixels = w as usize * h as usize;
@@ -1134,7 +1169,7 @@ fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     );
     let mut reader = decoder.read_info().map_err(bad)?;
     let (w, h) = (reader.info().width, reader.info().height);
-    if w > MAX_SIDE || h > MAX_SIDE {
+    if w > MAX_SIDE || h > MAX_SIDE || w as usize * h as usize * 4 > QUOTA {
         return Err("EFBIG: image too large".into());
     }
     let mut buf = vec![
@@ -1323,6 +1358,88 @@ mod tests {
         let mut g = Graphics::default();
         let out = run(&mut g, "a=p,i=9");
         assert!(out.response.unwrap().starts_with("\x1b_Gi=9;ENOENT"));
+    }
+
+    /// Standard base64 with padding.
+    fn encode_base64(data: &[u8]) -> String {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let n = chunk
+                .iter()
+                .enumerate()
+                .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+            for i in 0..4 {
+                if i <= chunk.len() {
+                    out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    /// The start of a PNG file: its signature and header, declaring an
+    /// RGBA image of `width` × `height`.
+    fn png_header(width: u32, height: u32) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        data.extend(width.to_be_bytes());
+        data.extend(height.to_be_bytes());
+        data.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        data
+    }
+
+    fn decodes_on_the_spot(command: &str) -> bool {
+        Graphics::default()
+            .command(command.as_bytes(), &ctx())
+            .decode
+            .is_none()
+    }
+
+    #[test]
+    fn only_small_uncompressed_images_decode_on_the_spot() {
+        assert!(decodes_on_the_spot("a=t,i=1,f=24,s=1,v=1;AAAA"));
+        // A few bytes of zlib can stand for a huge image.
+        assert!(!decodes_on_the_spot(
+            "a=t,i=1,f=24,s=1,v=1,o=z;eJxjYGAAAAAEAAE="
+        ));
+        let small = encode_base64(&png_header(16, 16));
+        assert!(decodes_on_the_spot(&format!("a=t,i=1,f=100;{small}")));
+        let large = encode_base64(&png_header(10_000, 10_000));
+        assert!(!decodes_on_the_spot(&format!("a=t,i=1,f=100;{large}")));
+    }
+
+    #[test]
+    fn an_image_larger_than_the_quota_is_refused() {
+        let command = Command {
+            format: 32,
+            width: MAX_SIDE,
+            height: MAX_SIDE,
+            ..Command::default()
+        };
+        let error = decode(&command, Vec::new()).expect_err("over the quota");
+        assert!(error.starts_with("EFBIG"), "{error}");
+    }
+
+    #[test]
+    fn files_under_proc_sys_and_dev_are_not_read() {
+        // The build sandbox may lack some of them.
+        let paths = ["/proc/self/status", "/sys/kernel", "/dev/null"];
+        for path in paths.into_iter().filter(|p| Path::new(p).exists()) {
+            let error = read_file(Path::new(path), 0, 0).expect_err(path);
+            assert!(error.starts_with("EPERM"), "{path}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_failed_numbered_transmission_replies_without_an_id() {
+        let mut g = Graphics::default();
+        let out = run(&mut g, "a=t,I=3,f=24,s=2,v=2;AAAA");
+        assert_eq!(
+            out.response.as_deref(),
+            Some("\x1b_GI=3;ENODATA: insufficient image data\x1b\\")
+        );
     }
 
     #[test]
