@@ -1173,6 +1173,12 @@ fn variation_selector_is_kept_in_the_cluster() {
     assert_eq!(text_at(&t, 0, 0), "❤\u{fe0f}");
     assert!(cell(&t, 0, 0).flags.contains(Flags::WIDE));
     assert_eq!(cell(&t, 0, 2).c, 'x');
+    // The second cell is a spacer, without the cluster's characters.
+    assert_eq!(extra(&t, 0, 1).cluster, 0);
+    // It keeps the link, as the first cell does.
+    t.feed("\r\x1b]8;;file:///a\x1b\\❤\u{fe0f}".as_bytes());
+    assert_ne!(extra(&t, 0, 1).link, 0);
+    assert_eq!(extra(&t, 0, 1).cluster, 0);
 }
 
 #[test]

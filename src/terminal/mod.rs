@@ -2438,11 +2438,15 @@ impl Screen {
         }
         self.split_wide(row, col + 1);
         self.erase_sixels(row, col + 1, col + 2);
+        let template_extra = self.cursor.template.extra;
         let cells = self.grid_mut().rows[row].cells_in(col..col + 2);
         cells[0].flags.insert(Flags::WIDE);
+        // As `print_cell` makes it: the spacer takes the extra the character
+        // was printed with, which doesn't hold the cluster joined since.
         cells[1] = Cell {
             c: ' ',
             flags: cell.flags | Flags::WIDE_SPACER,
+            extra: template_extra,
             ..cell
         };
         if col + 2 >= self.cols {
