@@ -105,7 +105,7 @@ nothing surprises you.
 - **Kitty graphics**: animation frames (`a=f`, `a=a`, `a=c`) and relative
   placements (`P`, `Q`) are not supported. Images are kept up to 320 MiB,
   1024 images and 4096 placements per screen; past that the oldest are
-  evicted. While a large image decodes, the output after it waits, so its
+  evicted. A single image larger than 320 MiB is refused. While a large image decodes, the output after it waits, so its
   window shows nothing new until then. Images in the history move with
   the cursor's line when a width change reflows the text.
 - **Sixel graphics**: images are at most 4096 pixels per side (the rest is
@@ -301,7 +301,8 @@ nothing surprises you.
   see the window lose and regain the focus then.
 - The kitty graphics medium `t=s` removes the shared memory object it is
   given, whichever it is, as kitty does; `t=f` reads any regular file the
-  user can read, and shows it as an image at most.
+  user can read outside `/proc`, `/sys` and `/dev`, and shows it as an
+  image at most.
 - OSC 8 hyperlinks open with any URI scheme on Ctrl+click, and the target
   isn't shown first. Only one that starts with `-`, which the launcher would
   take for an option, is refused.
