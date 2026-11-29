@@ -413,6 +413,14 @@ fn paint_image(
     let (iw, ih) = (image.width as f32, image.height as f32);
     let [u0, v0, u1, v1] = uv;
     let (dw, dh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
+    let (left, right) = (x0.max(0), x1.min(width));
+    // The image column of each window column: the same on every row.
+    let columns: Vec<usize> = (left..right)
+        .map(|x| {
+            let u = u0 + ((x - x0) as f32 + 0.5) / dw * (u1 - u0);
+            ((u * iw) as i64).clamp(0, iw as i64 - 1) as usize
+        })
+        .collect();
     for y in y0.max(0)..y1.min(height) {
         if !rows[y as usize] {
             continue;
@@ -420,9 +428,7 @@ fn paint_image(
         let v = v0 + ((y - y0) as f32 + 0.5) / dh * (v1 - v0);
         let ty = ((v * ih) as i64).clamp(0, ih as i64 - 1) as usize;
         let row = (y * width) as usize * 4;
-        for x in x0.max(0)..x1.min(width) {
-            let u = u0 + ((x - x0) as f32 + 0.5) / dw * (u1 - u0);
-            let tx = ((u * iw) as i64).clamp(0, iw as i64 - 1) as usize;
+        for (x, &tx) in (left..right).zip(&columns) {
             let i = (ty * image.width as usize + tx) * 4;
             let Some([r, g, b, a]) = image
                 .pixels
@@ -431,10 +437,16 @@ fn paint_image(
             else {
                 continue;
             };
-            let a32 = u32::from(a);
-            let pre = |c: u8| ((u32::from(c) * a32 + 127) / 255) as u8;
             let pixel = &mut canvas[row + x as usize * 4..][..4];
-            blend_premultiplied(pixel, &[pre(b), pre(g), pre(r), a]);
+            match a {
+                0 => {}
+                // Most images are opaque: nothing to blend.
+                255 => pixel.copy_from_slice(&[b, g, r, a]),
+                _ => {
+                    let pre = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+                    blend_premultiplied(pixel, &[pre(b), pre(g), pre(r), a]);
+                }
+            }
         }
     }
 }
