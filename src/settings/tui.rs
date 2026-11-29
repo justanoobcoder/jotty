@@ -284,6 +284,8 @@ impl State {
             KeyCode::Char('R') => {
                 let section = match (self.focus, self.selected_key()) {
                     (Focus::Keys, Some(key)) => key.section().to_string(),
+                    // A filter that matches nothing shows no section.
+                    (Focus::Keys, None) if !self.filter.is_empty() => return,
                     _ => SECTIONS[self.section].to_string(),
                 };
                 if confirm.as_deref() == Some(section.as_str()) {
@@ -420,6 +422,10 @@ impl State {
 
     fn handle_filter(&mut self, key: KeyEvent) {
         match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.quit = true;
+                return;
+            }
             KeyCode::Enter => return,
             KeyCode::Esc => {
                 self.filter.clear();
@@ -1049,6 +1055,25 @@ mod tests {
         // Wide characters count twice.
         assert_eq!(edit_window("日本語", 3, 5), (3, 9, 4));
         assert_eq!(edit_window("", 0, 0), (0, 0, 0));
+    }
+
+    #[test]
+    fn section_reset_needs_a_key_shown() {
+        let (mut state, _dir) = state("", "[font]\nsize = 20.0");
+        state.focus = Focus::Keys;
+        state.filter = "nothing matches this".into();
+        press(&mut state, KeyCode::Char('R'));
+        press(&mut state, KeyCode::Char('R'));
+        assert!(!state.layers.overrides.is_empty());
+    }
+
+    #[test]
+    fn ctrl_c_quits_while_filtering() {
+        let (mut state, _dir) = state("", "");
+        press(&mut state, KeyCode::Char('/'));
+        state.handle(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(state.quit);
+        assert!(state.filter.is_empty());
     }
 
     #[test]
