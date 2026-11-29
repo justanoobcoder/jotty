@@ -19,9 +19,9 @@ scripts/bench/startup.sh jotty-cpu jotty-gpu
 ```
 
 Terminals are named `jotty-cpu`, `jotty-gpu`, `foot`, `kitty`, `ghostty`,
-`alacritty`, `rio-cpu` and `rio-gpu`, and use the program of that name on
-`PATH`. `KIND@BINARY` runs another binary, and `LABEL=` names it in the
-results; to compare a build with the installed jotty:
+`alacritty`, `rio-cpu`, `rio-gpu` and `wezterm`, and use the program of that
+name on `PATH`. `KIND@BINARY` runs another binary, and `LABEL=` names it in
+the results; to compare a build with the installed jotty:
 
 ```sh
 nix build
