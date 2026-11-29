@@ -3728,6 +3728,13 @@ impl TermWindow {
 }
 
 impl Shared {
+    /// Whether the compositor said it can blur behind windows.
+    fn can_blur(&self) -> bool {
+        self.background_effect
+            .capabilities()
+            .is_some_and(|c| c.contains(EffectCapability::Blur))
+    }
+
     /// The symbol `raw_code` produces without modifiers, in the active layout.
     fn base_keysym(&self, raw_code: u32) -> Option<Keysym> {
         let keymap = self.keymap.as_ref()?;
@@ -3917,8 +3924,13 @@ impl App {
     fn open_window(&mut self, spawn: Spawn) -> Result<WindowId, Box<dyn Error>> {
         let shared = &mut self.shared;
         let id = WindowId(shared.next_window);
-        let window = TermWindow::open(shared, id, spawn)?;
+        let mut window = TermWindow::open(shared, id, spawn)?;
         shared.next_window = shared.next_window.wrapping_add(1);
+        // Windows open when the compositor said it can blur got their blur
+        // then; later ones ask now.
+        if shared.config.window.blur && shared.can_blur() {
+            window.enable_blur(shared);
+        }
         self.windows.push(window);
         Ok(id)
     }
@@ -5102,11 +5114,7 @@ impl BackgroundEffectHandler for App {
         if !shared.config.window.blur || self.windows.iter().all(|w| w.blur.is_some()) {
             return;
         }
-        let supported = shared
-            .background_effect
-            .capabilities()
-            .is_some_and(|c| c.contains(EffectCapability::Blur));
-        if !supported {
+        if !shared.can_blur() {
             log::warn!("blur requested, but the compositor cannot blur");
             return;
         }
