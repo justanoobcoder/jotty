@@ -169,7 +169,9 @@ impl Decoder {
             self.extent.1.max(self.declared.1),
         );
         if !self.reserve(width, height) {
-            (width, height) = self.extent;
+            // Blank sixels widen the extent without reserving it: the
+            // canvas is what was paid for.
+            (width, height) = (self.extent.0.min(self.stride), self.extent.1);
         }
         if width == 0 || height == 0 {
             return None;
@@ -530,6 +532,17 @@ mod tests {
         data.extend(b"!4000@");
         let image = decode(true, &data).expect("an image");
         assert_eq!((image.width, image.height), (1, 1));
+    }
+
+    #[test]
+    fn blank_sixels_past_the_budget_dont_widen_the_canvas() {
+        // `!4096?` widens the image without paying for it; the canvas, one
+        // pixel wide, is all the budget bought.
+        let mut data = b"#1;2;100;0;0".to_vec();
+        data.extend([b'-'; 100]);
+        data.extend(b"@!4096?");
+        let image = decode(true, &data).expect("an image");
+        assert_eq!((image.width, image.height), (1, 601));
     }
 
     #[test]
