@@ -2479,7 +2479,14 @@ impl TermWindow {
     /// to the click.
     fn click_prompt(&mut self, shared: &Shared, point: Point) {
         let modifiers = shared.modifiers;
-        if modifiers.ctrl || modifiers.alt || modifiers.shift || modifiers.logo {
+        // A program that turned on mouse reporting since the press gets
+        // no click it didn't ask for.
+        if modifiers.ctrl
+            || modifiers.alt
+            || modifiers.shift
+            || modifiers.logo
+            || self.term.screen().modes.mouse != MouseMode::Off
+        {
             return;
         }
         let Ok(row) = usize::try_from(point.line) else {
@@ -5083,7 +5090,11 @@ impl TermWindow {
                     self.selection = None;
                     if std::mem::take(&mut self.shift_press) {
                         self.shift_mark = Some(self.cell_start(selection.range().0));
-                    } else if !ctrl_pressed && let Some((_, point, 1)) = self.last_click {
+                    } else if !ctrl_pressed
+                        && let Some((_, point, 1)) = self.last_click
+                        // The view may have scrolled since the press.
+                        && point == self.point_at(event.position)
+                    {
                         // A plain click that didn't drag: the shell may
                         // move its cursor there.
                         self.click_prompt(shared, point);

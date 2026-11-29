@@ -157,8 +157,12 @@ nothing surprises you.
 - **Clicking in the command line** only works in shells that ask for
   clicks (`click_events` in `OSC 133 ; A`, as fish 4 does). For other
   shells jotty doesn't send arrow keys to move the cursor, as kitty does.
-  A click above the prompt, on a prompt that grew taller than the screen,
-  or while scrolled back does nothing.
+  A click above the prompt, on a prompt whose first row scrolled off the
+  screen, or while scrolled back does nothing. jotty doesn't know which
+  program asked: when fish exits (Ctrl+D) back to a shell that doesn't
+  mark its prompt (bash without
+  [shell integration](shell-integration.md)), a click at that shell's
+  prompt types `[<0;5;3M` or the like into its command line.
 - The **bell** only marks an unfocused window urgent; there is no sound or
   visual bell.
 - **Notifications**: kitty's `OSC 99` is not supported, only `OSC 9` and
