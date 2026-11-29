@@ -106,6 +106,8 @@ pub struct Glyph {
 #[derive(Debug)]
 #[must_use]
 pub enum FontError {
+    /// Fontconfig itself failed.
+    Config(&'static str),
     NotFound(String),
     Load(PathBuf, &'static str),
 }
@@ -113,6 +115,7 @@ pub enum FontError {
 impl fmt::Display for FontError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            FontError::Config(e) => f.write_str(e),
             FontError::NotFound(family) => write!(f, "no font found for {family:?}"),
             FontError::Load(path, e) => write!(f, "{}: {e}", path.display()),
         }
@@ -311,7 +314,10 @@ pub fn load_emoji_font() -> Option<EmojiFont> {
 /// configuration: loading another one costs a full font scan.
 fn load_emoji_font_with(fontconfig: &Fontconfig) -> Option<EmojiFont> {
     let file = fontconfig.find_color_emoji()?;
-    match EmojiFont::try_new(map_file(&file.path).ok()?, file.index & 0xffff) {
+    let data = map_file(&file.path)
+        .map_err(|e| log::info!("{}: {e}, emoji stay monochrome", file.path.display()))
+        .ok()?;
+    match EmojiFont::try_new(data, file.index & 0xffff) {
         Ok(font) => {
             log::info!("loading emoji font {}", file.path.display());
             Some(font)
@@ -376,7 +382,7 @@ impl Fonts {
         px: f32,
         ligatures: bool,
     ) -> Result<Fonts, FontError> {
-        let fontconfig = Fontconfig::current().map_err(|_| FontError::NotFound(family.into()))?;
+        let fontconfig = Fontconfig::current().map_err(FontError::Config)?;
         let mut fonts = Fonts {
             fontconfig,
             faces: Vec::new(),
@@ -975,12 +981,16 @@ impl Fonts {
             if glyph.as_ref().is_some_and(|g| g.color) {
                 break;
             }
+            // A spacing character takes its cells even when it has no ink
+            // (a no-break space).
+            if width > 0 {
+                col += cols;
+                cols = width;
+            }
             let Some(mut part) = self.rasterize_text(c, style, /* wide= */ false) else {
                 continue;
             };
             if width > 0 {
-                col += cols;
-                cols = width;
                 part.left += col * cell;
             } else {
                 part.left = col * cell + (cols * cell - part.width as i32) / 2;
@@ -1035,6 +1045,12 @@ pub fn underline_glyph(style: Underline, m: CellMetrics, cells: u32) -> Option<G
     let (cw, ch) = (m.width, m.height);
     let width = cw * cells;
     let t = m.stroke.max(1);
+    // Thinner lines when a double underline wouldn't fit the cell.
+    let t = if style == Underline::Double {
+        t.min((ch / 3).max(1))
+    } else {
+        t
+    };
     let (top, height) = match style {
         Underline::None => return None,
         Underline::Double => (m.underline.min(ch.saturating_sub(3 * t)), 3 * t),
@@ -1047,6 +1063,7 @@ pub fn underline_glyph(style: Underline, m: CellMetrics, cells: u32) -> Option<G
         }
         _ => (m.underline.min(ch.saturating_sub(t)), t),
     };
+    let height = height.min(ch);
     let mut data = vec![0u8; (width * height) as usize];
     let mut fill = |x0: u32, x1: u32, y0: u32, y1: u32| {
         for y in y0..y1.min(height) {
@@ -1346,6 +1363,10 @@ fn is_drawn(c: char) -> bool {
 /// Draws box-drawing and block characters to fill the cell exactly, so
 /// lines join across cells regardless of the font's metrics.
 fn box_glyph(c: char, m: CellMetrics) -> Option<Glyph> {
+    // Most characters are left to fonts; don't allocate a canvas for them.
+    if !is_drawn(c) {
+        return None;
+    }
     let (w, h) = (m.width, m.height);
     let s = m.stroke;
     let mut canvas = Canvas::new(w, h);
@@ -2192,6 +2213,24 @@ mod tests {
     }
 
     #[test]
+    fn an_inkless_spacing_character_in_a_cluster_takes_its_cell() {
+        let Ok(mut fonts) = Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false) else {
+            return;
+        };
+        let cell = fonts.metrics.width as i32;
+        let alone = fonts.rasterize('b', Style::Regular, /* wide= */ false);
+        let cluster = fonts.rasterize_cluster("a\u{a0}b", Style::Regular, /* wide= */ false);
+        let (Some(alone), Some(cluster)) = (alone, cluster) else {
+            return;
+        };
+        // `b` is in the third cell, past the no-break space.
+        assert_eq!(
+            cluster.left + cluster.width as i32,
+            2 * cell + alone.left + alone.width as i32
+        );
+    }
+
+    #[test]
     fn marks_are_not_combined_with_a_color_glyph() {
         let Ok(mut fonts) = Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false) else {
             return;
@@ -2475,16 +2514,26 @@ mod tests {
     #[test]
     fn underlines_fit_in_the_cell() {
         let m = CellMetrics::new(9.0, 17.0, -5.0, 0.0);
+        // A cell shorter than a double underline.
+        let tiny = CellMetrics {
+            width: 3,
+            height: 4,
+            baseline: 3,
+            underline: 3,
+            stroke: 2,
+        };
         use Underline::*;
-        for style in [Single, Double, Curly, Dotted, Dashed] {
-            for cells in [1, 2] {
-                let g = underline_glyph(style, m, cells).unwrap();
-                assert_eq!(g.width, m.width * cells, "{style:?}");
-                assert!(
-                    g.top >= 0 && g.top as u32 + g.height <= m.height,
-                    "{style:?} {g:?}"
-                );
-                assert!(g.data.iter().any(|&c| c > 0), "{style:?}");
+        for m in [m, tiny] {
+            for style in [Single, Double, Curly, Dotted, Dashed] {
+                for cells in [1, 2] {
+                    let g = underline_glyph(style, m, cells).unwrap();
+                    assert_eq!(g.width, m.width * cells, "{style:?}");
+                    assert!(
+                        g.top >= 0 && g.top as u32 + g.height <= m.height,
+                        "{style:?} {g:?}"
+                    );
+                    assert!(g.data.iter().any(|&c| c > 0), "{style:?}");
+                }
             }
         }
         assert!(underline_glyph(None, m, 1).is_none());
