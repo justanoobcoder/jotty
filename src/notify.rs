@@ -27,7 +27,8 @@ const MAX_MESSAGE: usize = 1 << 20;
 /// Notifications remembered for their clicks. A daemon that never reports
 /// closing them would otherwise grow the list forever.
 const MAX_SHOWN: usize = 32;
-/// Messages waiting for the socket, before notifications get dropped.
+/// Bytes of messages waiting for the socket; past it, notifications get
+/// dropped.
 const MAX_OUTGOING: usize = 1 << 16;
 /// Notifications that can be shown at once after a quiet time...
 const NOTIFICATION_BURST: f64 = 4.0;

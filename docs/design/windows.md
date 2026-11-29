@@ -61,12 +61,17 @@ re-rasterizes the font at `size × 96/72 × scale` pixels per em, resizes
 the EGL window (or drops the shared-memory buffers of the old size), and
 reports the new grid size to the child with `TIOCSWINSZ`.
 
-When the bell rings while the window is unfocused, jotty requests an
-`xdg-activation` token without an input serial and activates its own
-surface with it; compositors show such a request as urgency rather than
-moving focus.
+When the bell rings while the window is unfocused and `window.bell_urgent`
+is set, jotty requests an `xdg-activation` token without an input serial
+and activates its own surface with it; compositors show such a request as
+urgency rather than moving focus. It asks once until the window is focused
+again.
 
-Notifications (OSC 9, OSC 777) go to the notification daemon through
+Notifications (OSC 9, OSC 777, and a command that ran for at least
+`window.command_notify_after` seconds, as shell integration reports it) are
+shown only while the window is unfocused and `window.notifications` is set,
+at most 4 at once and then one every 2 seconds. They go to the notification
+daemon through
 `notify.rs`, a small D-Bus client: on the first notification it connects
 to the session bus (SASL `EXTERNAL`), says `Hello`, subscribes to the
 daemon's signals with `AddMatch`, and adds the socket to the event loop. It
@@ -76,10 +81,11 @@ clicked, the daemon sends `ActivationToken` and `ActionInvoked`, and jotty
 activates that window's surface with the token, which moves focus because the token came from the click. A
 daemon without activation tokens gets the urgency request instead. Signals
 are accepted only from the bus name that answered the `Notify` call. If the
-bus goes away, jotty connects again on the next notification.
+bus goes away, jotty connects again on the next notification; while it
+connects, up to 4 notifications wait.
 
 For transparency, `app.rs` also sets a whole-surface opaque region when the
 opacity is 1.0. When `window.blur` is set, it asks
 `ext_background_effect_manager_v1` for a blur region once the compositor has
-advertised that capability. Both regions are larger than any window and
+advertised that capability, and for each window opened after that. Both regions are larger than any window and
 clipped by the compositor, so resizing never has to update them.
