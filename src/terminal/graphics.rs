@@ -467,6 +467,9 @@ impl Graphics {
 
     /// Sets the cell size in pixels, which sizes placements in cells.
     pub fn set_cell(&mut self, cell: (u32, u32)) {
+        if cell == self.cell {
+            return;
+        }
         self.cell = cell;
         // Placements span other lines now: found again on the next scan.
         if self.may_have_sixels() {
@@ -1123,7 +1126,8 @@ fn read_file(path: &Path, offset: u64, size: usize) -> Result<Vec<u8>, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
+        // The file checked, not a symlink swapped in since.
+        .open(&real)
         .map_err(|e| format!("EBADF: {e}"))?;
     read_from(file, offset, size)
 }

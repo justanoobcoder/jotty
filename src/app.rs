@@ -4110,17 +4110,25 @@ impl App {
 
     /// Accepts other jottys again after `ACCEPT_RETRY`.
     fn retry_accepting(&self) {
-        let timer = Timer::from_duration(ACCEPT_RETRY);
-        let inserted = self.shared.loop_handle.insert_source(timer, |_, _, app| {
-            if let Some(token) = app.shared.server_source
-                && let Err(e) = app.shared.loop_handle.enable(&token)
+        let enable = |shared: &Shared| {
+            if let Some(token) = shared.server_source
+                && let Err(e) = shared.loop_handle.enable(&token)
             {
                 log::warn!("cannot serve other jottys: {e}");
             }
-            TimeoutAction::Drop
-        });
+        };
+        let timer = Timer::from_duration(ACCEPT_RETRY);
+        let inserted = self
+            .shared
+            .loop_handle
+            .insert_source(timer, move |_, _, app| {
+                enable(&app.shared);
+                TimeoutAction::Drop
+            });
         if let Err(e) = inserted {
-            log::warn!("cannot serve other jottys: {e}");
+            // Better to try again at once than to stop serving for good.
+            log::warn!("cannot wait to accept other jottys: {e}");
+            enable(&self.shared);
         }
     }
 
@@ -5418,21 +5426,28 @@ impl PrimarySelectionSourceHandler for App {
 fn write_in_background(mut pipe: WritePipe, text: String) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static WRITERS: AtomicUsize = AtomicUsize::new(0);
+    /// Counts a writer until dropped, even by a panic.
+    struct Writer;
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            WRITERS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
     if WRITERS.fetch_add(1, Ordering::Relaxed) >= MAX_SELECTION_WRITERS {
         WRITERS.fetch_sub(1, Ordering::Relaxed);
         return log::debug!("too many selection writes waiting; dropping one");
     }
+    let writer = Writer;
     let spawned = std::thread::Builder::new()
         .name("selection-write".into())
         .spawn(move || {
+            let _writer = writer;
             if let Err(e) = write_with_timeout(&mut pipe, text.as_bytes(), SELECTION_WRITE_TIMEOUT)
             {
                 log::debug!("selection write: {e}");
             }
-            WRITERS.fetch_sub(1, Ordering::Relaxed);
         });
     if let Err(e) = spawned {
-        WRITERS.fetch_sub(1, Ordering::Relaxed);
         log::warn!("cannot write the selection: {e}");
     }
 }
