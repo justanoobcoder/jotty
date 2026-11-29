@@ -2480,12 +2480,16 @@ impl TermWindow {
     fn click_prompt(&mut self, shared: &Shared, point: Point) {
         let modifiers = shared.modifiers;
         // A program that turned on mouse reporting since the press gets
-        // no click it didn't ask for.
+        // no click it didn't ask for. Clicks while searching, in vi mode
+        // or over hints are for those.
         if modifiers.ctrl
             || modifiers.alt
             || modifiers.shift
             || modifiers.logo
             || self.term.screen().modes.mouse != MouseMode::Off
+            || self.search.is_some()
+            || self.vi.is_some()
+            || self.hints.is_some()
         {
             return;
         }
