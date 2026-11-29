@@ -1278,13 +1278,11 @@ mod tests {
         stroke: 1,
     };
 
-    /// Records requested glyphs and underlines; every glyph is a 1×1 bitmap
-    /// at the cell origin.
-    #[derive(Default)]
     /// Records the glyphs drawn, the underlines, the glyphs drawn in a
     /// two-cell slot, the clusters, the words shaped with their cells'
     /// starts and the ids of the shaped glyphs drawn. Shaping changes only
     /// `x->y`, whose arrow is glyph 7 drawn from the `-`, 12 pixels wide.
+    #[derive(Default)]
     struct FakeGlyphs(
         Vec<(char, Style)>,
         Vec<(Underline, u32)>,

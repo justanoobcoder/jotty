@@ -80,6 +80,10 @@ impl LineText {
     }
 
     /// The point of the character starting at byte `offset`.
+    ///
+    /// # Panics
+    ///
+    /// If the text has no characters; offsets come from matches in it.
     #[must_use]
     pub fn point_at(&self, offset: usize) -> Point {
         let i = self.cells.partition_point(|c| c.offset < offset);
@@ -87,6 +91,10 @@ impl LineText {
     }
 
     /// The point of the last character before byte `offset`.
+    ///
+    /// # Panics
+    ///
+    /// If the text has no characters; offsets come from matches in it.
     #[must_use]
     pub fn point_before(&self, offset: usize) -> Point {
         let i = self.cells.partition_point(|c| c.offset < offset);
