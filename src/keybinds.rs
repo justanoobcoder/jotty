@@ -371,6 +371,23 @@ impl Keybinds {
         })
     }
 
+    /// Like [`Keybinds::lookup`], but on a layout that isn't Latin, also by
+    /// `latin`, the Latin letter of the key in another layout, so that
+    /// shortcuts keep working with a Cyrillic or Greek layout active.
+    #[must_use]
+    pub fn lookup_key(
+        &self,
+        keysym: Keysym,
+        base: Option<Keysym>,
+        latin: Option<Keysym>,
+        mods: Modifiers,
+    ) -> Option<Action> {
+        self.lookup(keysym, base, mods).or_else(|| {
+            let latin = latin?;
+            self.lookup(latin, Some(latin), mods)
+        })
+    }
+
     /// The action bound to turning the wheel in `wheel` with `mods` held.
     #[must_use]
     pub fn lookup_wheel(&self, wheel: Wheel, mods: Modifiers) -> Option<Action> {
@@ -521,6 +538,17 @@ mod tests {
         assert!("hyper+c".parse::<KeyCombo>().is_err());
         assert!("ctrl+notakey".parse::<KeyCombo>().is_err());
         assert!("ctrl+".parse::<KeyCombo>().is_err());
+    }
+
+    #[test]
+    fn shortcuts_work_by_the_latin_letter_on_other_layouts() {
+        let k = Keybinds::default();
+        let (es, small_es) = (Keysym::Cyrillic_ES, Keysym::Cyrillic_es);
+        assert_eq!(k.lookup(es, Some(small_es), CTRL_SHIFT), None);
+        assert_eq!(
+            k.lookup_key(es, Some(small_es), Some(Keysym::c), CTRL_SHIFT),
+            Some(Action::Copy)
+        );
     }
 
     #[test]

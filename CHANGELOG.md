@@ -18,6 +18,9 @@ CHANGELOG
 - Sixel images with non-square pixels are no longer squashed
 - Files with a line number opened from hints now open at the right line in Helix, VS Code, Zed and Sublime Text too, and at the right column in most editors
 - Text being composed with an input method near the end of a line is no longer cut off: it moves left to fit
+- Shortcuts such as Ctrl+Shift+C, and Ctrl+R and Ctrl+S in search, work with a Cyrillic, Greek or other non-Latin keyboard layout active
+- With `window.blur`, windows opened after the first one are blurred too
+- A sixel image could crash jotty; it no longer can
 
 ### Performance
 
