@@ -1772,10 +1772,11 @@ impl TermWindow {
             return self.request_redraw();
         }
         let base = shared.base_keysym(event.raw_code);
-        if let Some(bound) = self
-            .config
-            .keybinds
-            .lookup(event.keysym, base, shared.modifiers)
+        let latin = shared.latin_keysym(event.raw_code);
+        if let Some(bound) =
+            self.config
+                .keybinds
+                .lookup_key(event.keysym, base, latin, shared.modifiers)
         {
             if action == KeyAction::Repeat && !bound.repeats() {
                 return;
@@ -2018,14 +2019,18 @@ impl TermWindow {
     fn hints_key(&mut self, shared: &mut Shared, event: &KeyEvent) {
         let mods = shared.modifiers;
         let base = shared.base_keysym(event.raw_code);
+        let latin = shared.latin_keysym(event.raw_code);
         if event.keysym == Keysym::Escape
-            || self.config.keybinds.lookup(event.keysym, base, mods) == Some(Action::Hints)
+            || self
+                .config
+                .keybinds
+                .lookup_key(event.keysym, base, latin, mods)
+                == Some(Action::Hints)
         {
             return self.end_hints();
         }
         // By the key's letter in a Latin layout, whatever the active one.
-        let letter = shared
-            .latin_keysym(event.raw_code)
+        let letter = latin
             .or(base)
             .and_then(|k| k.key_char())
             .map(|c| c.to_ascii_lowercase());
@@ -2148,7 +2153,12 @@ impl TermWindow {
     /// matches instead of going to the program.
     fn search_key(&mut self, shared: &mut Shared, event: &KeyEvent) {
         let ctrl = shared.modifiers.ctrl;
-        match event.keysym {
+        // Ctrl+R and Ctrl+S by the Latin letter, whatever the layout.
+        let key = match shared.latin_keysym(event.raw_code) {
+            Some(latin) if ctrl => latin,
+            _ => event.keysym,
+        };
+        match key {
             Keysym::Escape => {
                 self.search = None;
                 self.selection = None;

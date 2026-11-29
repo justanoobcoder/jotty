@@ -20,6 +20,10 @@
 | Ctrl+drag | [Drag a file](links-and-files.md#dragging-files-out) into another application |
 | Ctrl+double click | Select a [command's output](shell-integration.md#command-output) |
 
+With a non-Latin layout active (Cyrillic, Greek, ...), letter shortcuts go
+by the key's letter in a Latin layout you also have configured, so
+Ctrl+Shift+C still copies.
+
 The mouse is covered in [Mouse and selection](mouse.md).
 
 ## Changing keybinds
