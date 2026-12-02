@@ -1932,6 +1932,52 @@ fn text_cuts_sixel_images_moved_down_or_resized() {
 }
 
 #[test]
+fn sixel_cuts_follow_a_cell_size_change() {
+    let pieces = |t: &Terminal| -> Vec<(i64, usize, [u32; 4])> {
+        let placements = t.screen().graphics().placements();
+        placements
+            .iter()
+            .map(|p| (p.line, p.col, p.source))
+            .collect()
+    };
+    let mut t = term(10, 6);
+    t.screen_mut().set_cell_size(10, 20);
+    t.feed(SIXEL);
+    t.feed(b"\x1b[2;2Hx");
+    let cut = [(0, 0, [0, 0, 20, 20]), (1, 0, [0, 20, 10, 16])];
+    assert_eq!(pieces(&t), cut);
+    // The image keeps its pixel size and spans 4×4 smaller cells; only the
+    // cell the text is in stays cut out of it.
+    t.screen_mut().set_cell_size(5, 10);
+    assert_eq!(
+        pieces(&t),
+        [
+            (0, 0, [0, 0, 20, 10]),
+            (2, 0, [0, 20, 20, 16]),
+            (1, 0, [0, 10, 5, 10]),
+            (1, 2, [10, 10, 10, 10]),
+        ]
+    );
+    t.screen_mut().set_cell_size(10, 20);
+    assert_eq!(pieces(&t), cut);
+
+    // A column of text is cut out as one rectangle, not row by row.
+    let mut t = term(10, 6);
+    t.screen_mut().set_cell_size(5, 10);
+    t.feed(SIXEL);
+    t.feed(b"\x1b[1;2Hx\x1b[2;2Hx\x1b[3;2Hx");
+    t.screen_mut().set_cell_size(4, 9);
+    assert_eq!(
+        pieces(&t),
+        [
+            (3, 0, [0, 27, 20, 9]),
+            (0, 0, [0, 0, 4, 27]),
+            (0, 2, [8, 0, 12, 27]),
+        ]
+    );
+}
+
+#[test]
 fn sixel_image_replaces_the_sixel_images_it_covers() {
     let mut t = term(10, 4);
     t.screen_mut().set_cell_size(10, 20);

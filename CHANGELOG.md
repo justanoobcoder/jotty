@@ -10,6 +10,7 @@ CHANGELOG
 ### Fixes
 
 - Window titles and notifications with many semicolons in them are no longer cut short, and programs can set or reset any number of palette colors at once
+- Sixel images with text written over them no longer fall apart when the font size changes
 
 ## 2.5.0
 
