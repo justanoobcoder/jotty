@@ -54,6 +54,7 @@ use smithay_client_toolkit::reexports::calloop::{
     EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
 };
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::reexports::csd_frame::WindowState;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{
     Keymap,
@@ -111,7 +112,7 @@ use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
 use crate::terminal::{
     ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MouseEncoding, MouseMode,
-    Notification, Screen, Terminal,
+    Notification, NotifyRequest, Screen, Terminal,
 };
 use crate::vi::{self, ViMode};
 use crate::watch;
@@ -311,11 +312,14 @@ struct Notifier {
     connecting: bool,
     /// No connecting before this, after a failure.
     retry_at: Option<Instant>,
-    /// The window, title and body of notifications waiting for the
+    /// The window, title and notification of those waiting for the
     /// connection.
-    queued: Vec<(WindowId, String, String)>,
+    queued: Vec<(WindowId, String, Notification)>,
     /// A loop source is waiting for the bus to take queued messages.
     write_queued: bool,
+    /// The timer that closes notifications whose program gave them a
+    /// time, and when it fires.
+    expiry: Option<(RegistrationToken, Instant)>,
 }
 
 impl Notifier {
@@ -326,6 +330,7 @@ impl Notifier {
             retry_at: None,
             queued: Vec::new(),
             write_queued: false,
+            expiry: None,
         }
     }
 }
@@ -537,6 +542,9 @@ struct TermWindow {
     focused: bool,
     /// Whether the window has had keyboard focus yet.
     ever_focused: bool,
+    /// The compositor says the window can't be seen (minimized, on another
+    /// workspace or covered).
+    suspended: bool,
     /// A clipboard write (OSC 52) that came before the window first had
     /// keyboard focus, done when it gets it: compositors only take a
     /// selection with the serial of an input event the window received.
@@ -958,6 +966,7 @@ impl TermWindow {
             pty_closed: false,
             focused: false,
             ever_focused: false,
+            suspended: false,
             pending_clipboard_write: None,
             pointer_pos: (0.0, 0.0),
             scroll_accum: Accumulated::default(),
@@ -1470,8 +1479,17 @@ impl TermWindow {
         if bell {
             self.ring_bell(shared);
         }
-        for notification in notifications {
-            self.show_notification(shared, notification);
+        for request in notifications {
+            match request {
+                NotifyRequest::Show(notification) => self.show_notification(shared, notification),
+                NotifyRequest::Close(id) => shared.close_notification(self.id, &id),
+                NotifyRequest::Alive(reply_id) => {
+                    let ids = shared.alive_notifications(self.id).join(",");
+                    let reply = format!("\x1b]99;i={reply_id}:p=alive;{ids}\x1b\\");
+                    let written = self.pty.write_response(reply.as_bytes());
+                    self.finish_send(written);
+                }
+            }
         }
         if let Some(done) = finished_command {
             self.command_finished(shared, done);
@@ -3583,17 +3601,17 @@ impl TermWindow {
             Some(code) if code != 0 => format!("Failed with exit code {code} after {duration}"),
             _ => format!("Finished after {duration}"),
         };
-        let notification = Notification {
-            title: done.command,
-            body,
-        };
-        self.show_notification(shared, notification);
+        self.show_notification(shared, Notification::new(done.command, body));
     }
 
-    /// Shows a desktop notification, if the window isn't focused and the
-    /// program isn't sending too many. Clicking it focuses the window.
+    /// Shows a desktop notification, if the window isn't focused (or, if
+    /// the program asks, can't be seen) and the program isn't sending too
+    /// many. Clicking it focuses the window.
     fn show_notification(&mut self, shared: &mut Shared, notification: Notification) {
-        if self.focused || !self.config.window.notifications {
+        if self.focused
+            || notification.only_invisible && !self.suspended
+            || !self.config.window.notifications
+        {
             return;
         }
         if !shared.notifier.limit.allow(Instant::now()) {
@@ -3607,14 +3625,21 @@ impl TermWindow {
             .unwrap_or(&self.config.window.title)
             .to_string();
         if shared.bus.is_some() {
-            shared.send_notification(self.id, &title, &notification.body);
+            shared.send_notification(self.id, &title, &notification);
             return;
         }
-        if shared.connect_bus() && shared.notifier.queued.len() < MAX_QUEUED_NOTIFICATIONS {
-            shared
-                .notifier
-                .queued
-                .push((self.id, title, notification.body));
+        if !shared.connect_bus() {
+            return;
+        }
+        let queued = &mut shared.notifier.queued;
+        // An update of one still waiting takes its place.
+        let same = |(window, _, n): &(WindowId, String, Notification)| {
+            *window == self.id && n.id.is_some() && n.id == notification.id
+        };
+        if let Some(i) = queued.iter().position(same) {
+            queued[i] = (self.id, title, notification);
+        } else if queued.len() < MAX_QUEUED_NOTIFICATIONS {
+            queued.push((self.id, title, notification));
         }
     }
 
@@ -3846,17 +3871,94 @@ impl Shared {
         (0..keymap.num_layouts()).find_map(latin)
     }
 
-    /// Shows a notification for `window`, which clicking it focuses.
-    fn send_notification(&mut self, window: WindowId, title: &str, body: &str) {
+    /// Shows a notification for `window`, titled `title`.
+    fn send_notification(&mut self, window: WindowId, title: &str, notification: &Notification) {
         let Some((bus, _)) = &mut self.bus else {
             return;
         };
-        if let Err(e) = bus.notify(window.0, &self.config.window.app_id, title, body) {
+        let app_id = &self.config.window.app_id;
+        if let Err(e) = bus.notify(window.0, app_id, title, notification) {
             log::warn!("cannot show a notification: {e}");
             self.disconnect_bus();
             return;
         }
         self.watch_bus_writes();
+        self.arm_expiry();
+    }
+
+    /// Closes the notification `window` asked for with the identifier `id`.
+    fn close_notification(&mut self, window: WindowId, id: &str) {
+        self.notifier
+            .queued
+            .retain(|(w, _, n)| *w != window || n.id.as_deref() != Some(id));
+        let Some((bus, _)) = &mut self.bus else {
+            return;
+        };
+        if let Err(e) = bus.close(window.0, id) {
+            log::warn!("cannot close a notification: {e}");
+            self.disconnect_bus();
+            return;
+        }
+        self.watch_bus_writes();
+    }
+
+    /// The identifiers of the notifications `window` asked for that are
+    /// still shown, or waiting to be.
+    fn alive_notifications(&self, window: WindowId) -> Vec<String> {
+        let mut ids = self
+            .bus
+            .as_ref()
+            .map(|(bus, _)| bus.alive(window.0))
+            .unwrap_or_default();
+        for (w, _, n) in &self.notifier.queued {
+            if *w == window
+                && let Some(id) = &n.id
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        ids
+    }
+
+    /// Makes sure a timer closes the next notification whose time runs out.
+    fn arm_expiry(&mut self) {
+        let next = self.bus.as_ref().and_then(|(bus, _)| bus.next_expiry());
+        if self.notifier.expiry.map(|(_, at)| at) == next {
+            return;
+        }
+        if let Some((token, _)) = self.notifier.expiry.take() {
+            self.loop_handle.remove(token);
+        }
+        let Some(at) = next else {
+            return;
+        };
+        let inserted = self
+            .loop_handle
+            .insert_source(Timer::from_deadline(at), |_, _, app| {
+                let shared = &mut app.shared;
+                shared.notifier.expiry = None;
+                shared.expire_notifications();
+                TimeoutAction::Drop
+            });
+        match inserted {
+            Ok(token) => self.notifier.expiry = Some((token, at)),
+            // The daemon closes them too, as told.
+            Err(e) => log::warn!("cannot start the notification timer: {e}"),
+        }
+    }
+
+    fn expire_notifications(&mut self) {
+        let Some((bus, _)) = &mut self.bus else {
+            return;
+        };
+        if let Err(e) = bus.expire(Instant::now()) {
+            log::warn!("cannot close a notification: {e}");
+            self.disconnect_bus();
+            return;
+        }
+        self.watch_bus_writes();
+        self.arm_expiry();
     }
 
     /// Makes sure messages the bus couldn't take yet get written when it can.
@@ -3960,8 +4062,8 @@ impl Shared {
                 self.notifier.retry_at = None;
                 self.bus = Some(bus);
                 self.watch_bus_writes();
-                for (window, title, body) in queued {
-                    self.send_notification(window, &title, &body);
+                for (window, title, notification) in queued {
+                    self.send_notification(window, &title, &notification);
                 }
             }
             Err(e) => {
@@ -3973,6 +4075,10 @@ impl Shared {
 
     fn disconnect_bus(&mut self) {
         if let Some((_, token)) = self.bus.take() {
+            self.loop_handle.remove(token);
+        }
+        // The notifications it tracked are forgotten with it.
+        if let Some((token, _)) = self.notifier.expiry.take() {
             self.loop_handle.remove(token);
         }
     }
@@ -4428,21 +4534,49 @@ impl App {
             }
         };
         for event in events {
-            let notify::Event::Activate { tag, token } = event;
-            let Some((shared, window)) = self.split(WindowId(tag)) else {
-                continue;
-            };
-            match token {
-                Some(token) => {
-                    if let Some(activation) = &shared.activation {
-                        activation.activate::<App>(window.window.wl_surface(), token);
+            match event {
+                notify::Event::Activate { tag, token } => {
+                    let Some((shared, window)) = self.split(WindowId(tag)) else {
+                        continue;
+                    };
+                    match token {
+                        Some(token) => {
+                            if let Some(activation) = &shared.activation {
+                                activation.activate::<App>(window.window.wl_surface(), token);
+                            }
+                        }
+                        // A daemon without activation tokens: only urgency
+                        // is possible.
+                        None => window.request_attention(shared),
                     }
                 }
-                // A daemon without activation tokens: only urgency is
-                // possible.
-                None => window.request_attention(shared),
+                // OSC 99 reports; a notification without an identifier is
+                // reported as `i=0`.
+                notify::Event::Clicked { tag, id, button } => {
+                    let id = id.as_deref().unwrap_or("0");
+                    let button = button.map(|b| b.to_string()).unwrap_or_default();
+                    self.report_notification(tag, &format!("i={id};{button}"));
+                }
+                notify::Event::Closed { tag, id } => {
+                    let id = id.as_deref().unwrap_or("0");
+                    self.report_notification(tag, &format!("i={id}:p=close;"));
+                }
             }
         }
+        // Replies may have sent updates and closes, or changed which
+        // notification closes next.
+        self.shared.watch_bus_writes();
+        self.shared.arm_expiry();
+    }
+
+    /// Sends an OSC 99 report to the program of the window `tag` names.
+    fn report_notification(&mut self, tag: u32, report: &str) {
+        let Some(window) = self.window_mut(WindowId(tag)) else {
+            return;
+        };
+        let reply = format!("\x1b]99;{report}\x1b\\");
+        let written = window.pty.write_response(reply.as_bytes());
+        window.finish_send(written);
     }
 
     fn text_input_event(&mut self, text_input: &ZwpTextInputV3, event: zwp_text_input_v3::Event) {
@@ -4556,6 +4690,7 @@ impl WindowHandler for App {
             return;
         };
         let size_before = window.size;
+        window.suspended = configure.state.contains(WindowState::SUSPENDED);
         let (width, height) = window.decorate(shared, &configure);
         if let Some(w) = width {
             window.size.0 = w.get();

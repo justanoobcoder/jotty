@@ -1,8 +1,8 @@
 //! Desktop notifications through `org.freedesktop.Notifications`, with a
 //! small D-Bus client of its own: it authenticates to the session bus,
 //! calls `Notify`, and reads the signals that say a notification was
-//! clicked, so the window can be focused with the activation token that
-//! came with the click.
+//! clicked or closed, so the window can be focused with the activation
+//! token that came with the click, and the program told.
 //!
 //! [`Bus::connect`] blocks, so it runs on a thread of its own. The connected
 //! bus is non-blocking and belongs to the event loop: what the socket can't
@@ -15,6 +15,10 @@ use std::os::unix::net::{SocketAddr, UnixStream};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
+use crate::terminal::IconData;
+use crate::terminal::{Icon, Notification, Sound, Urgency};
+
 const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 const BUS: &str = "org.freedesktop.DBus";
@@ -25,7 +29,10 @@ const TIMEOUT: Duration = Duration::from_secs(1);
 /// Larger messages are a broken bus; the messages jotty receives are tiny.
 const MAX_MESSAGE: usize = 1 << 20;
 /// Notifications remembered for their clicks. A daemon that never reports
-/// closing them would otherwise grow the list forever.
+/// closing them would otherwise grow the list forever. Past it the oldest
+/// is forgotten: its clicks and close aren't reported, it isn't listed as
+/// alive, and jotty no longer closes it at its program's timeout (the
+/// daemon still does, as it was told).
 const MAX_SHOWN: usize = 32;
 /// Bytes of messages waiting for the socket; past it, notifications get
 /// dropped.
@@ -41,27 +48,84 @@ const ERROR: u8 = 3;
 const SIGNAL: u8 = 4;
 const NO_REPLY_EXPECTED: u8 = 1;
 
-/// Something the window should do after reading the bus.
+/// Something the window should do after reading the bus. `tag` is the
+/// one given to [`Bus::notify`], `id` the program's identifier for the
+/// notification.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
-    /// A notification was clicked: focus the window it was shown for (by
-    /// the tag given to [`Bus::notify`]), with the activation token the
-    /// daemon sent, if it sent one.
+    /// A notification was clicked: focus the window it was shown for, with
+    /// the activation token the daemon sent, if it sent one.
     Activate { tag: u32, token: Option<String> },
+    /// A notification whose program wants to hear of clicks was clicked:
+    /// the notification itself (`button: None`) or a button, from 1.
+    Clicked {
+        tag: u32,
+        id: Option<String>,
+        button: Option<u32>,
+    },
+    /// A notification whose program wants to hear of it closed.
+    Closed { tag: u32, id: Option<String> },
+}
+
+/// What jotty remembers of a notification it asked for.
+#[derive(Clone, Debug)]
+struct Meta {
+    tag: u32,
+    id: Option<String>,
+    focus: bool,
+    report: bool,
+    report_close: bool,
+    /// When jotty closes it, if the program gave a time.
+    expires: Option<Instant>,
+}
+
+impl Meta {
+    fn new(tag: u32, notification: &Notification, now: Instant) -> Self {
+        Meta {
+            tag,
+            id: notification.id.clone(),
+            focus: notification.focus,
+            report: notification.report,
+            report_close: notification.report_close,
+            expires: notification
+                .expire_ms
+                .filter(|&ms| ms > 0)
+                .map(|ms| now + Duration::from_millis(ms.into())),
+        }
+    }
+
+    fn is(&self, tag: u32, id: &str) -> bool {
+        self.tag == tag && self.id.as_deref() == Some(id)
+    }
+}
+
+/// A notification that replaces one whose id isn't known yet.
+struct Update {
+    app_id: String,
+    summary: String,
+    notification: Notification,
 }
 
 /// A `Notify` call whose reply (the notification's id) is due.
 struct Pending {
     serial: u32,
-    tag: u32,
+    meta: Meta,
+    /// Closed before its id came: closed as soon as it comes.
+    close: bool,
+    /// Updated before its id came: replaced as soon as it comes.
+    update: Option<Box<Update>>,
 }
 
 struct Shown {
     id: u32,
-    tag: u32,
+    meta: Meta,
     /// The daemon's unique bus name; only it may report on the notification.
     sender: String,
     token: Option<String>,
+    /// jotty asked the daemon to close it. A notification with its
+    /// identifier is then a new one: the daemon may report the close after
+    /// reusing the id for a replacement.
+    closing: bool,
 }
 
 /// Limits how many notifications a program can put on the desktop over
@@ -193,20 +257,54 @@ impl Bus {
         self.stream.try_clone()
     }
 
-    /// Shows a notification that focuses the window when clicked; `tag`
-    /// comes back with the click to tell which. It is dropped when the bus
-    /// isn't keeping up.
-    pub fn notify(&mut self, tag: u32, app_id: &str, summary: &str, body: &str) -> io::Result<()> {
+    /// Shows a notification with `summary` as its title; `tag` comes back
+    /// with its events to tell which window asked for it. One with the
+    /// identifier of a notification of that tag still shown replaces it.
+    /// It is dropped when the bus isn't keeping up.
+    pub fn notify(
+        &mut self,
+        tag: u32,
+        app_id: &str,
+        summary: &str,
+        notification: &Notification,
+    ) -> io::Result<()> {
         if self.outgoing.len() >= MAX_OUTGOING {
             log::warn!("the session bus isn't reading; dropping a notification");
             return Ok(());
         }
+        let mut replaces = 0;
+        if let Some(id) = &notification.id {
+            // Its id isn't known yet: replaced once it is.
+            if let Some(pending) = self.pending.iter_mut().find(|p| p.meta.is(tag, id)) {
+                pending.close = false;
+                pending.update = Some(Box::new(Update {
+                    app_id: app_id.to_owned(),
+                    summary: summary.to_owned(),
+                    notification: notification.clone(),
+                }));
+                return Ok(());
+            }
+            if let Some(shown) = self.shown.iter().find(|s| s.meta.is(tag, id) && !s.closing) {
+                replaces = shown.id;
+            }
+        }
+        self.send_notify(tag, app_id, summary, notification, replaces)
+    }
+
+    fn send_notify(
+        &mut self,
+        tag: u32,
+        app_id: &str,
+        summary: &str,
+        notification: &Notification,
+        replaces: u32,
+    ) -> io::Result<()> {
         let body = if self.body_markup {
-            escape_markup(body)
+            escape_markup(&notification.body)
         } else {
-            body.to_owned()
+            notification.body.clone()
         };
-        let message = notify_body(app_id, summary, &body);
+        let message = notify_body(app_id, summary, &body, notification, replaces);
         let serial = self.call(
             NOTIFICATIONS,
             NOTIFICATIONS_PATH,
@@ -219,7 +317,104 @@ impl Bus {
         if self.pending.len() == MAX_SHOWN {
             self.pending.pop_front();
         }
-        self.pending.push_back(Pending { serial, tag });
+        self.pending.push_back(Pending {
+            serial,
+            meta: Meta::new(tag, notification, Instant::now()),
+            close: false,
+            update: None,
+        });
+        Ok(())
+    }
+
+    /// Closes the notification of `tag` with the program's identifier
+    /// `id`, if it is still shown.
+    pub fn close(&mut self, tag: u32, id: &str) -> io::Result<()> {
+        if let Some(pending) = self.pending.iter_mut().find(|p| p.meta.is(tag, id)) {
+            pending.close = true;
+            pending.update = None;
+        }
+        let mut shown = Vec::new();
+        for s in &mut self.shown {
+            if s.meta.is(tag, id) {
+                s.closing = true;
+                shown.push(s.id);
+            }
+        }
+        for id in shown {
+            self.close_notification(id)?;
+        }
+        Ok(())
+    }
+
+    fn close_notification(&mut self, id: u32) -> io::Result<()> {
+        // A program repeating `p=close` until the daemon reports the close
+        // can't grow the queue.
+        if self.outgoing.len() >= MAX_OUTGOING {
+            return Ok(());
+        }
+        let mut body = Writer::default();
+        body.u32(id);
+        self.call(
+            NOTIFICATIONS,
+            NOTIFICATIONS_PATH,
+            NOTIFICATIONS,
+            "CloseNotification",
+            "u",
+            &body.buf,
+            NO_REPLY_EXPECTED,
+        )?;
+        Ok(())
+    }
+
+    /// The program's identifiers of the notifications of `tag` still shown
+    /// (or on their way).
+    #[must_use]
+    pub fn alive(&self, tag: u32) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        let metas = self.shown.iter().filter(|s| !s.closing).map(|s| &s.meta);
+        for meta in metas.chain(self.pending.iter().map(|p| &p.meta)) {
+            if meta.tag == tag
+                && let Some(id) = &meta.id
+                && !ids.contains(id)
+            {
+                ids.push(id.clone());
+            }
+        }
+        ids
+    }
+
+    /// When the next notification is due to close by its program's timeout.
+    #[must_use]
+    pub fn next_expiry(&self) -> Option<Instant> {
+        let metas = self.shown.iter().map(|s| &s.meta);
+        metas
+            .chain(self.pending.iter().map(|p| &p.meta))
+            .filter_map(|m| m.expires)
+            .min()
+    }
+
+    /// Closes the notifications whose time ran out by `now`. One whose close
+    /// doesn't fit in a full queue isn't tried again; the daemon closes it
+    /// at the same time anyway.
+    pub fn expire(&mut self, now: Instant) -> io::Result<()> {
+        for pending in &mut self.pending {
+            if pending.meta.expires.is_some_and(|at| at <= now) {
+                pending.meta.expires = None;
+                pending.close = true;
+                pending.update = None;
+            }
+        }
+        let mut due = Vec::new();
+        for shown in &mut self.shown {
+            if shown.meta.expires.is_some_and(|at| at <= now) {
+                shown.meta.expires = None;
+                shown.closing = true;
+                due.push(shown.id);
+            }
+        }
+        for id in due {
+            self.close_notification(id)?;
+        }
         Ok(())
     }
 
@@ -274,10 +469,18 @@ impl Bus {
                 else {
                     return;
                 };
-                let Some(Pending { tag, .. }) = self.pending.remove(i) else {
+                let Some(Pending {
+                    meta,
+                    close,
+                    update,
+                    ..
+                }) = self.pending.remove(i)
+                else {
                     return;
                 };
+                let tag = meta.tag;
                 let mut body = message.body();
+                let mut replaces = 0;
                 if message.kind == ERROR {
                     let text = if message.signature.starts_with('s') {
                         body.str().ok()
@@ -292,16 +495,39 @@ impl Bus {
                 } else if message.signature == "u"
                     && let Ok(id) = body.u32()
                 {
+                    let sender = message.sender.unwrap_or_default();
+                    // A notification that replaced another keeps its id.
+                    self.shown.retain(|s| s.id != id || s.sender != sender);
                     if self.shown.len() == MAX_SHOWN {
                         self.shown.pop_front();
                     }
-                    let sender = message.sender.unwrap_or_default();
                     self.shown.push_back(Shown {
                         id,
-                        tag,
+                        meta,
                         sender,
                         token: None,
+                        closing: false,
                     });
+                    if close {
+                        if let Err(e) = self.close_notification(id) {
+                            log::debug!("cannot close a notification: {e}");
+                        }
+                        return;
+                    }
+                    replaces = id;
+                }
+                // An update that came while this one was on its way.
+                if let Some(update) = update {
+                    let Update {
+                        app_id,
+                        summary,
+                        notification,
+                    } = *update;
+                    if let Err(e) =
+                        self.send_notify(tag, &app_id, &summary, &notification, replaces)
+                    {
+                        log::debug!("cannot update a notification: {e}");
+                    }
                 }
             }
             SIGNAL if message.interface.as_deref() == Some(NOTIFICATIONS) => {
@@ -318,15 +544,42 @@ impl Bus {
                     // Sent just before ActionInvoked, by daemons following
                     // version 1.2 of the specification.
                     (Some("ActivationToken"), "us") => self.shown[i].token = body.str().ok(),
-                    (Some("ActionInvoked"), "us") if body.str().as_deref() == Ok("default") => {
+                    (Some("ActionInvoked"), "us") => {
+                        let Ok(action) = body.str() else { return };
                         let shown = &mut self.shown[i];
-                        events.push(Event::Activate {
-                            tag: shown.tag,
-                            token: shown.token.take(),
-                        });
+                        let token = shown.token.take();
+                        let meta = &shown.meta;
+                        // Buttons are numbered from 1.
+                        let button = match action.as_str() {
+                            "default" => None,
+                            number => match number.parse::<u32>() {
+                                Ok(n) if n > 0 => Some(n),
+                                _ => return,
+                            },
+                        };
+                        if button.is_none() && meta.focus {
+                            events.push(Event::Activate {
+                                tag: meta.tag,
+                                token,
+                            });
+                        }
+                        if meta.report {
+                            events.push(Event::Clicked {
+                                tag: meta.tag,
+                                id: meta.id.clone(),
+                                button,
+                            });
+                        }
                     }
                     (Some("NotificationClosed"), _) => {
-                        self.shown.remove(i);
+                        if let Some(shown) = self.shown.remove(i)
+                            && shown.meta.report_close
+                        {
+                            events.push(Event::Closed {
+                                tag: shown.meta.tag,
+                                id: shown.meta.id,
+                            });
+                        }
                     }
                     _ => {}
                 }
@@ -462,27 +715,94 @@ fn escape_markup(text: &str) -> String {
     out
 }
 
-/// The arguments of `Notify` (signature `susssasa{sv}i`).
-fn notify_body(app_id: &str, summary: &str, body: &str) -> Vec<u8> {
+/// The arguments of `Notify` (signature `susssasa{sv}i`), with the body
+/// already escaped as the daemon needs it.
+fn notify_body(
+    app_id: &str,
+    summary: &str,
+    body: &str,
+    notification: &Notification,
+    replaces: u32,
+) -> Vec<u8> {
     let mut w = Writer::default();
-    w.str(app_id); // app_name
-    w.u32(0); // replaces_id
-    w.str(app_id); // app_icon
+    w.str(notification.app_name.as_deref().unwrap_or(app_id));
+    w.u32(replaces);
+    w.str(notification.icon_name.as_deref().unwrap_or(app_id));
     w.str(summary);
     w.str(body);
-    // Action keys and labels; "default" is clicking the notification.
+    // Action keys and labels; "default" is clicking the notification, and
+    // buttons are numbered from 1.
     w.array(4, |w| {
-        w.str("default");
-        w.str("Show");
+        if notification.focus || notification.report {
+            w.str("default");
+            w.str("Show");
+        }
+        for (i, label) in notification.buttons.iter().enumerate() {
+            w.str(&(i + 1).to_string());
+            w.str(label);
+        }
     });
     w.array(8, |w| {
-        w.pad(8);
-        w.str("desktop-entry");
-        w.signature("s");
+        let hint = |w: &mut Writer, key: &str, signature: &str| {
+            w.pad(8);
+            w.str(key);
+            w.signature(signature);
+        };
+        hint(w, "desktop-entry", "s");
         w.str(app_id);
+        if let Some(urgency) = notification.urgency {
+            hint(w, "urgency", "y");
+            w.buf.push(match urgency {
+                Urgency::Low => 0,
+                Urgency::Normal => 1,
+                Urgency::Critical => 2,
+            });
+        }
+        match &notification.sound {
+            Sound::System => {}
+            Sound::Silent => {
+                hint(w, "suppress-sound", "b");
+                w.u32(1);
+            }
+            Sound::Named(name) => {
+                hint(w, "sound-name", "s");
+                w.str(name);
+            }
+        }
+        if let Some(category) = &notification.category {
+            hint(w, "category", "s");
+            w.str(category);
+        }
+        // Decoded now, once the notification got past every check.
+        if let Some(icon) = notification.icon.as_ref().and_then(|icon| icon.get()) {
+            hint(w, "image-data", "(iiibiiay)");
+            image_data(w, &icon);
+        }
     });
-    w.i32(-1); // expire_timeout: the daemon's default
+    // The daemon's default timeout, none (0), or the program's. jotty also
+    // closes it itself then (see `Bus::expire`).
+    let timeout = match notification.expire_ms {
+        None => -1,
+        Some(ms) => i32::try_from(ms).unwrap_or(i32::MAX),
+    };
+    w.i32(timeout);
     w.buf
+}
+
+/// The `image-data` hint: width, height, row stride, alpha, bits per
+/// sample, channels and the pixels.
+fn image_data(w: &mut Writer, icon: &Icon) {
+    w.pad(8);
+    // Icons are at most `MAX_SHOWN_SIDE` pixels wide and high.
+    let side = |v: u32| i32::try_from(v).unwrap_or(i32::MAX);
+    w.i32(side(icon.width));
+    w.i32(side(icon.height));
+    w.i32(side(icon.width.saturating_mul(4)));
+    w.u32(1); // has_alpha
+    w.i32(8);
+    w.i32(4);
+    w.u32(icon.rgba.len() as u32);
+    w.buf.extend_from_slice(&icon.rgba);
 }
 
 // One argument per field of the D-Bus method call header.
@@ -796,6 +1116,15 @@ mod tests {
         )
     }
 
+    fn pending(serial: u32, tag: u32, notification: &Notification) -> Pending {
+        Pending {
+            serial,
+            meta: Meta::new(tag, notification, Instant::now()),
+            close: false,
+            update: None,
+        }
+    }
+
     /// Runs messages through `handle`, as `read` does.
     fn feed(state: &mut (VecDeque<Pending>, VecDeque<Shown>), messages: &[Vec<u8>]) -> Vec<Event> {
         let (a, _) = UnixStream::pair().unwrap();
@@ -818,6 +1147,318 @@ mod tests {
         events
     }
 
+    /// A bus whose daemon side is the returned socket.
+    fn test_bus() -> (Bus, UnixStream) {
+        let (a, peer) = UnixStream::pair().unwrap();
+        a.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let bus = Bus {
+            stream: a,
+            serial: 0,
+            received: Vec::new(),
+            outgoing: VecDeque::new(),
+            pending: VecDeque::new(),
+            shown: VecDeque::new(),
+            capabilities: None,
+            body_markup: false,
+        };
+        (bus, peer)
+    }
+
+    /// The calls the bus sent, as (serial, member, body).
+    fn sent(peer: &mut UnixStream) -> Vec<(u32, String, Vec<u8>)> {
+        use std::io::Read;
+        let mut received = Vec::new();
+        let _ = peer.read_to_end(&mut received);
+        let mut calls = Vec::new();
+        while let Some(len) = message_len(&received).unwrap() {
+            let message: Vec<u8> = received.drain(..len).collect();
+            let serial = u32::from_le_bytes(message[8..12].try_into().unwrap());
+            let parsed = Message::parse(&message).unwrap();
+            let body = message[parsed.body_start..].to_vec();
+            calls.push((serial, parsed.member.unwrap(), body));
+        }
+        calls
+    }
+
+    /// The `replaces_id` of a `Notify` body.
+    fn replaces(body: &[u8]) -> u32 {
+        let mut r = Reader {
+            buf: body,
+            pos: 0,
+            big: false,
+        };
+        r.str().unwrap();
+        r.u32().unwrap()
+    }
+
+    fn handle(bus: &mut Bus, message: &[u8]) -> Vec<Event> {
+        let mut events = Vec::new();
+        bus.handle(Message::parse(message).unwrap(), &mut events);
+        events
+    }
+
+    fn with_id(id: &str) -> Notification {
+        Notification {
+            id: Some(id.into()),
+            ..Notification::new(Some("t".into()), "b".into())
+        }
+    }
+
+    #[test]
+    fn a_notification_with_the_same_id_replaces_the_shown_one() {
+        let (mut bus, mut peer) = test_bus();
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        let (serial, member, body) = sent(&mut peer).remove(0);
+        assert_eq!((member.as_str(), replaces(&body)), ("Notify", 0));
+        handle(&mut bus, &reply(serial, ":1.9", 42));
+        assert_eq!(bus.alive(1), ["a"]);
+        assert!(bus.alive(2).is_empty());
+
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        let (serial, _, body) = sent(&mut peer).remove(0);
+        assert_eq!(replaces(&body), 42);
+        // The daemon keeps the id: still one notification.
+        handle(&mut bus, &reply(serial, ":1.9", 42));
+        assert_eq!(bus.shown.len(), 1);
+        // Another window's notification with that id is its own.
+        bus.notify(2, "jotty", "t", &with_id("a")).unwrap();
+        assert_eq!(replaces(&sent(&mut peer)[0].2), 0);
+    }
+
+    #[test]
+    fn an_update_before_the_reply_replaces_once_the_id_comes() {
+        let (mut bus, mut peer) = test_bus();
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        let serial = sent(&mut peer)[0].0;
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        assert!(sent(&mut peer).is_empty());
+        handle(&mut bus, &reply(serial, ":1.9", 42));
+        let calls = sent(&mut peer);
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].1.as_str(), replaces(&calls[0].2)), ("Notify", 42));
+    }
+
+    #[test]
+    fn closing_by_id() {
+        let (mut bus, mut peer) = test_bus();
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        bus.notify(1, "jotty", "t", &with_id("b")).unwrap();
+        let calls = sent(&mut peer);
+        handle(&mut bus, &reply(calls[0].0, ":1.9", 42));
+        // "a" is shown, "b" still on its way.
+        bus.close(1, "a").unwrap();
+        bus.close(1, "b").unwrap();
+        bus.close(2, "a").unwrap();
+        let calls_after = sent(&mut peer);
+        assert_eq!(calls_after.len(), 1);
+        assert_eq!(calls_after[0].1, "CloseNotification");
+        assert_eq!(&calls_after[0].2, &42u32.to_le_bytes());
+        handle(&mut bus, &reply(calls[1].0, ":1.9", 43));
+        let closed = sent(&mut peer);
+        assert_eq!(closed[0].1, "CloseNotification");
+        assert_eq!(&closed[0].2, &43u32.to_le_bytes());
+    }
+
+    #[test]
+    fn a_notification_shown_again_after_closing_is_a_new_one() {
+        let (mut bus, mut peer) = test_bus();
+        let notification = Notification {
+            report_close: true,
+            ..with_id("a")
+        };
+        bus.notify(1, "jotty", "t", &notification).unwrap();
+        handle(&mut bus, &reply(sent(&mut peer)[0].0, ":1.9", 42));
+        bus.close(1, "a").unwrap();
+        assert!(bus.alive(1).is_empty());
+        bus.notify(1, "jotty", "t", &notification).unwrap();
+        let calls = sent(&mut peer);
+        let (serial, _, body) = calls.last().unwrap();
+        assert_eq!(replaces(body), 0);
+        handle(&mut bus, &reply(*serial, ":1.9", 43));
+        // The close of the old one is reported, and the new one stays.
+        let mut body = Writer::default();
+        body.u32(42);
+        body.u32(3);
+        let closed = incoming(
+            SIGNAL,
+            &[
+                (2, "s", NOTIFICATIONS),
+                (3, "s", "NotificationClosed"),
+                (7, "s", ":1.9"),
+            ],
+            "uu",
+            &body.buf,
+        );
+        let events = handle(&mut bus, &closed);
+        assert_eq!(
+            events,
+            [Event::Closed {
+                tag: 1,
+                id: Some("a".into())
+            }]
+        );
+        assert_eq!(bus.alive(1), ["a"]);
+    }
+
+    #[test]
+    fn clicks_and_closes_are_reported_when_asked() {
+        let mut state = (
+            VecDeque::from([
+                pending(
+                    5,
+                    7,
+                    &Notification {
+                        focus: false,
+                        report: true,
+                        report_close: true,
+                        ..with_id("x")
+                    },
+                ),
+                pending(6, 7, &Notification::default()),
+            ]),
+            VecDeque::new(),
+        );
+        let closed = |id: u32| {
+            let mut body = Writer::default();
+            body.u32(id);
+            body.u32(2);
+            incoming(
+                SIGNAL,
+                &[
+                    (2, "s", NOTIFICATIONS),
+                    (3, "s", "NotificationClosed"),
+                    (7, "s", ":1.9"),
+                ],
+                "uu",
+                &body.buf,
+            )
+        };
+        let events = feed(
+            &mut state,
+            &[
+                reply(5, ":1.9", 42),
+                reply(6, ":1.9", 43),
+                signal("ActionInvoked", ":1.9", 42, "default"),
+                signal("ActionInvoked", ":1.9", 42, "2"),
+                signal("ActionInvoked", ":1.9", 42, "0"),
+                signal("ActionInvoked", ":1.9", 43, "1"),
+                closed(42),
+                closed(43),
+            ],
+        );
+        let clicked = |button| Event::Clicked {
+            tag: 7,
+            id: Some("x".into()),
+            button,
+        };
+        assert_eq!(
+            events,
+            [
+                clicked(None),
+                clicked(Some(2)),
+                Event::Closed {
+                    tag: 7,
+                    id: Some("x".into())
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn notifications_close_when_their_time_runs_out() {
+        let (mut bus, mut peer) = test_bus();
+        let notification = Notification {
+            expire_ms: Some(1000),
+            ..with_id("a")
+        };
+        let start = Instant::now();
+        bus.notify(1, "jotty", "t", &notification).unwrap();
+        bus.notify(1, "jotty", "t", &with_id("forever")).unwrap();
+        let calls = sent(&mut peer);
+        handle(&mut bus, &reply(calls[0].0, ":1.9", 42));
+        handle(&mut bus, &reply(calls[1].0, ":1.9", 43));
+        let due = bus.next_expiry().unwrap();
+        assert!(due >= start + Duration::from_millis(1000));
+        bus.expire(due - Duration::from_millis(1)).unwrap();
+        assert!(sent(&mut peer).is_empty());
+        bus.expire(due).unwrap();
+        let calls = sent(&mut peer);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, "CloseNotification");
+        assert_eq!(&calls[0].2, &42u32.to_le_bytes());
+        assert_eq!(bus.next_expiry(), None);
+    }
+
+    #[test]
+    fn osc_99_details_become_actions_and_hints() {
+        let notification = Notification {
+            focus: false,
+            report: false,
+            urgency: Some(Urgency::Critical),
+            expire_ms: Some(0),
+            app_name: Some("app".into()),
+            icon_name: Some("dialog-error".into()),
+            icon: Some(std::sync::Arc::new(IconData::from_icon(Icon {
+                width: 1,
+                height: 2,
+                rgba: vec![1, 2, 3, 4, 5, 6, 7, 8],
+            }))),
+            sound: Sound::Silent,
+            category: Some("im".into()),
+            buttons: vec!["Yes".into(), "No".into()],
+            ..Notification::new(Some("T".into()), "B".into())
+        };
+        let body = notify_body("jotty", "T", "B", &notification, 9);
+        let mut r = Reader {
+            buf: &body,
+            pos: 0,
+            big: false,
+        };
+        assert_eq!(r.str().as_deref(), Ok("app"));
+        assert_eq!(r.u32(), Ok(9));
+        assert_eq!(r.str().as_deref(), Ok("dialog-error"));
+        assert_eq!(r.str().as_deref(), Ok("T"));
+        assert_eq!(r.str().as_deref(), Ok("B"));
+        // No "default" action: clicking does nothing.
+        assert_eq!(r.strings().unwrap(), ["1", "Yes", "2", "No"]);
+        let len = r.u32().unwrap() as usize;
+        r.align(8).unwrap();
+        let end = r.pos + len;
+        let mut hints = Vec::new();
+        while r.pos < end {
+            r.align(8).unwrap();
+            let key = r.str().unwrap();
+            let signature = r.signature().unwrap();
+            match signature.as_str() {
+                "s" => hints.push(format!("{key}={}", r.str().unwrap())),
+                "y" => hints.push(format!("{key}={}", r.u8().unwrap())),
+                "b" => hints.push(format!("{key}={}", r.u32().unwrap())),
+                "(iiibiiay)" => {
+                    r.align(8).unwrap();
+                    let fields: Vec<u32> = (0..7).map(|_| r.u32().unwrap()).collect();
+                    assert_eq!(fields, [1, 2, 4, 1, 8, 4, 8]);
+                    assert_eq!(r.bytes(8).unwrap(), [1, 2, 3, 4, 5, 6, 7, 8]);
+                    hints.push(key);
+                }
+                other => panic!("unexpected hint signature {other}"),
+            }
+        }
+        assert_eq!(r.pos, end);
+        assert_eq!(
+            hints,
+            [
+                "desktop-entry=jotty",
+                "urgency=2",
+                "suppress-sound=1",
+                "category=im",
+                "image-data"
+            ]
+        );
+        assert_eq!(r.u32(), Ok(0)); // never expires
+        assert_eq!(r.pos, body.len());
+    }
+
     #[test]
     fn a_bus_that_doesnt_read_neither_blocks_nor_grows_the_queue() {
         let (a, _peer) = UnixStream::pair().unwrap();
@@ -832,9 +1473,9 @@ mod tests {
             capabilities: None,
             body_markup: true,
         };
-        let body = "x".repeat(1024);
+        let notification = Notification::new(None, "x".repeat(1024));
         for _ in 0..2000 {
-            bus.notify(0, "jotty", "title", &body).unwrap();
+            bus.notify(0, "jotty", "title", &notification).unwrap();
         }
         assert!(bus.has_outgoing());
         assert!(bus.outgoing.len() < MAX_OUTGOING + 2048);
@@ -867,7 +1508,8 @@ mod tests {
         // What the daemon would receive for a body with a `<` in it.
         let mut sent = |bus: &mut Bus| {
             use std::io::Read;
-            bus.notify(0, "jotty", "t", "a < b").unwrap();
+            let notification = Notification::new(None, "a < b".into());
+            bus.notify(0, "jotty", "t", &notification).unwrap();
             let mut received = Vec::new();
             let _ = peer.read_to_end(&mut received);
             String::from_utf8_lossy(&received).into_owned()
@@ -906,7 +1548,7 @@ mod tests {
 
     #[test]
     fn notify_message_layout() {
-        let body = notify_body("jotty", "Title", "Body");
+        let body = notify_body("jotty", "Title", "Body", &Notification::default(), 0);
         let m = method_call(
             3,
             0,
@@ -958,7 +1600,7 @@ mod tests {
     #[test]
     fn click_activates_with_token() {
         let mut state = (
-            VecDeque::from([Pending { serial: 5, tag: 7 }]),
+            VecDeque::from([pending(5, 7, &Notification::default())]),
             VecDeque::new(),
         );
         let events = feed(
@@ -1002,7 +1644,7 @@ mod tests {
     #[test]
     fn ignores_other_notifications_and_senders() {
         let mut state = (
-            VecDeque::from([Pending { serial: 5, tag: 7 }]),
+            VecDeque::from([pending(5, 7, &Notification::default())]),
             VecDeque::new(),
         );
         let events = feed(
