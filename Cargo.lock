@@ -1609,7 +1609,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vte"
 version = "0.15.0"
-source = "git+https://github.com/justanoobcoder/vte?rev=b95b102502629abb549c96b3f53f3f1ca197318e#b95b102502629abb549c96b3f53f3f1ca197318e"
+source = "git+https://github.com/justanoobcoder/vte?rev=4d385dc7761c082542d8220a40c973f893c560c0#4d385dc7761c082542d8220a40c973f893c560c0"
 dependencies = [
  "arrayvec",
  "memchr",

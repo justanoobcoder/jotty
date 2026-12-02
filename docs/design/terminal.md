@@ -17,8 +17,10 @@ to the per-character path. Characters completed across reads still come
 through `print`. The fork also drops
 upstream's `ansi` module (jotty has its own terminal), skips invalid UTF-8
 in place rather than rescanning the buffer, executes C1 controls split
-across reads, and lets CAN and SUB abandon an OSC string instead of
-dispatching it truncated.
+across reads, lets CAN and SUB abandon an OSC string instead of
+dispatching it truncated, and keeps the rest of an OSC string with more
+than 16 fields, `;` included, in its last one (OSC 4 and 104 split it
+again).
 
 `Screen` holds:
 

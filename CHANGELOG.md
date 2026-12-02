@@ -7,6 +7,10 @@ CHANGELOG
 
 - Programs can show notifications with kitty's notification protocol, with icons, buttons, urgency and sounds, update or close them later, and hear when you click or close them
 
+### Fixes
+
+- Window titles and notifications with many semicolons in them are no longer cut short, and programs can set or reset any number of palette colors at once
+
 ## 2.5.0
 
 ### Features
