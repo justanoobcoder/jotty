@@ -1929,6 +1929,21 @@ fn sixel_cuts_follow_a_cell_size_change() {
     );
     t.screen_mut().set_cell_size(10, 20);
     assert_eq!(pieces(&t), cut);
+
+    // A column of text is cut out as one rectangle, not row by row.
+    let mut t = term(10, 6);
+    t.screen_mut().set_cell_size(5, 10);
+    t.feed(SIXEL);
+    t.feed(b"\x1b[1;2Hx\x1b[2;2Hx\x1b[3;2Hx");
+    t.screen_mut().set_cell_size(4, 9);
+    assert_eq!(
+        pieces(&t),
+        [
+            (3, 0, [0, 27, 20, 9]),
+            (0, 0, [0, 0, 4, 27]),
+            (0, 2, [8, 0, 12, 27]),
+        ]
+    );
 }
 
 #[test]
