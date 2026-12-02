@@ -7,6 +7,10 @@ CHANGELOG
 
 - Programs can show notifications with kitty's notification protocol, with icons, buttons, urgency and sounds, update or close them later, and hear when you click or close them
 
+### Fixes
+
+- Programs that use the kitty keyboard protocol and ask for alternate keys are told which US key was pressed on every layout, including AZERTY, Dvorak and punctuation keys, for shortcuts that go by the key's place
+
 ## 2.5.0
 
 ### Features

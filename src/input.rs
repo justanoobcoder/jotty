@@ -43,6 +43,9 @@ pub enum KeyAction {
 #[derive(Debug, Clone, Copy)]
 pub struct Key<'text> {
     pub keysym: Keysym,
+    /// What the key types on a US layout without modifiers, from where it
+    /// is on the keyboard ([`us_key`]).
+    pub us: Option<char>,
     /// The key's symbol without modifiers, in the active layout.
     pub base: Option<Keysym>,
     /// The key's symbol without modifiers in the first layout where it is
@@ -516,13 +519,9 @@ fn encode_kitty(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> 
             .key_char()
             .map(u32::from)
             .filter(|&c| mods.shift && c != number);
-        // The key on a US layout, here the Latin letter on a Cyrillic or
-        // Greek layout's key, so Ctrl+С can be read as Ctrl+C.
-        let base = key
-            .latin
-            .and_then(Keysym::key_char)
-            .map(|c| u32::from(c.to_ascii_lowercase()))
-            .filter(|&c| c != number);
+        // The key on a US layout: `c` for Ctrl+С on a Cyrillic layout, so
+        // it can be read as Ctrl+C, or `q` for the key AZERTY types `a` with.
+        let base = key.us.map(u32::from).filter(|&c| c != number);
         match (shifted, base) {
             (Some(shifted), Some(base)) => out.push_str(&format!(":{shifted}:{base}")),
             (Some(shifted), None) => out.push_str(&format!(":{shifted}")),
@@ -553,6 +552,25 @@ fn encode_kitty(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> 
     }
     out.push(final_byte as char);
     Some(out.into_bytes())
+}
+
+/// The character that the key xkb names `name` types on a US layout
+/// without modifiers, if it types one. xkb names keys by where they are
+/// (`AD01` is the first letter key of the second row), whatever their
+/// codes, which virtual keyboards make up.
+#[must_use]
+pub fn us_key(name: &str) -> Option<char> {
+    let row: &[u8] = match name {
+        "TLDE" => return Some('`'),
+        "BKSL" => return Some('\\'),
+        _ if name.starts_with("AE") => b"1234567890-=",
+        _ if name.starts_with("AD") => b"qwertyuiop[]",
+        _ if name.starts_with("AC") => b"asdfghjkl;'",
+        _ if name.starts_with("AB") => b"zxcvbnm,./",
+        _ => return None,
+    };
+    let column: usize = name.get(2..)?.parse().ok()?;
+    row.get(column.checked_sub(1)?).copied().map(char::from)
 }
 
 /// The Unicode code point of a character key without modifiers (lower
@@ -799,6 +817,7 @@ mod tests {
     ) -> Option<String> {
         let key = Key {
             keysym,
+            us: None,
             latin: None,
             base: Some(base),
             text,
@@ -937,6 +956,7 @@ mod tests {
         let f = kitty::DISAMBIGUATE | kitty::ALTERNATES;
         let key = |keysym, text| Key {
             keysym,
+            us: Some('c'),
             base: Some(Keysym::Cyrillic_es),
             latin: Some(Keysym::c),
             text,
@@ -965,6 +985,58 @@ mod tests {
             ..es
         };
         assert_eq!(enc(&release, CTRL, text), "\x1b[1089::99;5:3u");
+    }
+
+    #[test]
+    fn base_layout_key_is_the_key_on_a_us_layout() {
+        let f = kitty::DISAMBIGUATE | kitty::ALTERNATES;
+        let enc_with = |keysym, name, latin, text, mods| {
+            let key = Key {
+                keysym,
+                us: us_key(name),
+                base: Some(keysym),
+                latin,
+                text: Some(text),
+                action: KeyAction::Press,
+            };
+            let modes = KeyModes {
+                keyboard: f,
+                ..KeyModes::default()
+            };
+            String::from_utf8(encode(&key, mods, modes).unwrap()).unwrap()
+        };
+        let enc = |keysym, name, latin, text| enc_with(keysym, name, latin, text, CTRL);
+        // AZERTY's A, Dvorak's O and QWERTZ's ß are where a US layout has
+        // Q, S and -.
+        assert_eq!(enc(Keysym::a, "AD01", None, "a"), "\x1b[97::113;5u");
+        assert_eq!(enc(Keysym::o, "AC02", None, "o"), "\x1b[111::115;5u");
+        assert_eq!(enc(Keysym::ssharp, "AE11", None, "ß"), "\x1b[223::45;5u");
+        // Not the letter of another configured layout (AZERTY with `fr,ru`).
+        let short_i = enc(Keysym::Cyrillic_shorti, "AD01", Some(Keysym::a), "й");
+        assert_eq!(short_i, "\x1b[1081::113;5u");
+        // On a US layout, the key itself.
+        assert_eq!(enc(Keysym::a, "AC01", None, "a"), "\x1b[97;5u");
+        assert_eq!(enc(Keysym::backslash, "BKSL", None, "\\"), "\x1b[92;5u");
+        // With the shifted key, and none for keys a US keyboard lacks (the
+        // key beside the left Shift) or that a virtual keyboard named.
+        let big_a = enc_with(Keysym::A, "AD01", None, "A", CTRL_SHIFT);
+        assert_eq!(big_a, "\x1b[97:65:113;6u");
+        assert_eq!(enc(Keysym::less, "LSGT", None, "<"), "\x1b[60;5u");
+        assert_eq!(enc(Keysym::a, "K3", None, "a"), "\x1b[97;5u");
+        // The last key of each row.
+        let last = ["TLDE", "AE12", "AD12", "AC11", "AB10", "AB11", "AE00"].map(us_key);
+        assert_eq!(
+            last,
+            [
+                Some('`'),
+                Some('='),
+                Some(']'),
+                Some('\''),
+                Some('/'),
+                None,
+                None
+            ]
+        );
     }
 
     #[test]
@@ -1046,6 +1118,7 @@ mod tests {
     fn ctrl_on_a_non_latin_layout_uses_the_base_key() {
         let key = Key {
             keysym: Keysym::Cyrillic_es,
+            us: Some('c'),
             base: Some(Keysym::Cyrillic_es),
             latin: Some(Keysym::c),
             text: Some("\u{441}"),
@@ -1063,6 +1136,7 @@ mod tests {
     fn other(level: u8, keysym: Keysym, text: Option<&str>, mods: Modifiers) -> String {
         let key = Key {
             keysym,
+            us: None,
             base: Some(keysym),
             latin: None,
             text,
@@ -1148,6 +1222,7 @@ mod tests {
         };
         let mut key = Key {
             keysym: Keysym::Cyrillic_es,
+            us: Some('c'),
             base: Some(Keysym::Cyrillic_es),
             latin: Some(Keysym::c),
             text: Some("\u{441}"),
@@ -1177,6 +1252,7 @@ mod tests {
     fn kitty_keyboard_protocol_wins_over_modify_other_keys() {
         let key = Key {
             keysym: Keysym::Return,
+            us: None,
             base: Some(Keysym::Return),
             latin: None,
             text: Some("\r"),

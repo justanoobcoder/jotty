@@ -1817,6 +1817,7 @@ impl TermWindow {
         }
         let key = Key {
             keysym: event.keysym,
+            us: shared.us_key(event.raw_code),
             base,
             latin: shared.latin_keysym(event.raw_code),
             text: event.utf8.as_deref(),
@@ -1984,6 +1985,7 @@ impl TermWindow {
         }
         let key = Key {
             keysym: event.keysym,
+            us: shared.us_key(event.raw_code),
             base: shared.base_keysym(event.raw_code),
             latin: shared.latin_keysym(event.raw_code),
             text: event.utf8.as_deref(),
@@ -3851,6 +3853,14 @@ impl Shared {
             .key_get_syms_by_level(code, self.layout, 0)
             .first()
             .copied()
+    }
+
+    /// What `raw_code` types on a US layout without modifiers, from the
+    /// name the keymap gives the key.
+    fn us_key(&self, raw_code: u32) -> Option<char> {
+        let keymap = self.keymap.as_ref()?;
+        let code = xkb::Keycode::new(raw_code + 8);
+        keymap.key_get_name(code).and_then(input::us_key)
     }
 
     /// The Latin letter `raw_code` produces without modifiers in the first
