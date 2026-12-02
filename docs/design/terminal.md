@@ -140,6 +140,9 @@ a sixel. The cursor ends on the image's last row, in the column it started
 at, as in xterm and foot. Text written over a sixel image, and a sixel image
 placed over another, cuts the cells it covers out of it: the placement is
 replaced by up to four pieces that show parts of the image (`Placement::crop`).
+When the cell size changes, each image is cut again from its whole at the
+new size: the cells that none of its pieces covered stay cut out, since
+the text stays in them (`Graphics::recut_sixels`).
 Printing checks a line bound first, so it costs next to nothing while no sixel image is
 where it writes. Primary device attributes (DA1) report sixel support (`4`), and
 XTSMGRAPHICS answers the number of color registers and the largest size.
