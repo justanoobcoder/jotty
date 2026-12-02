@@ -7,6 +7,10 @@ CHANGELOG
 
 - Programs can show notifications with kitty's notification protocol, with icons, buttons, urgency and sounds, update or close them later, and hear when you click or close them
 
+### Fixes
+
+- Sixel images with text written over them no longer fall apart when the font size changes
+
 ## 2.5.0
 
 ### Features
