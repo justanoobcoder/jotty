@@ -25,6 +25,23 @@ command finishes:
 make; printf '\e]777;notify;make;finished with status %d\a' $?
 ```
 
+jotty also speaks kitty's [notification protocol](https://sw.kovidgoyal.net/kitty/desktop-notifications/)
+(OSC 99), which `kitten notify` uses.
+With it, a program can give a notification an icon (by name, or as a PNG,
+JPEG or GIF image), buttons, an urgency, a sound and a time after which it
+closes; update or close a notification it showed; and hear when one is
+clicked or closed:
+
+```sh
+printf '\e]99;i=build:d=0;make\e\\'
+printf '\e]99;i=build:p=body;finished with status %d\e\\' $?
+```
+
+Like the others, these notifications only show while the window isn't
+focused, even when the program asks for them always (`o=always`); one that
+asks for `o=invisible` only shows while the compositor says the window
+can't be seen. jotty tells programs so when they ask what it supports.
+
 ## Long commands
 
 With [shell integration](shell-integration.md), jotty tells you when a

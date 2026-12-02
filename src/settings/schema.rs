@@ -198,7 +198,7 @@ const STATIC: &[(&str, &str, Kind, &str)] = {
             "window",
             "notifications",
             Bool,
-            "Show the notifications programs ask for (OSC 9, OSC 777) while unfocused.",
+            "Show the notifications programs ask for (OSC 9, OSC 777, OSC 99) while unfocused.",
         ),
         (
             "window",

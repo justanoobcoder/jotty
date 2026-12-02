@@ -13,6 +13,7 @@ publish = false
 ab_glyph = { version = "0.2.32", features = ["variable-fonts"] }
 env_logger = "0.11.11"
 foldhash = "0.2.0"
+gif = { version = "0.14.2", default-features = false, features = ["std"] }
 glow = "0.18.0"
 harfrust = "0.12.0"
 khronos-egl = { version = "6.0.0", features = ["static"] }
@@ -38,6 +39,7 @@ wayland-egl = "0.32.11"
 wayland-protocols = { version = "0.32.13", features = ["client", "unstable", "staging"] }
 xkbcommon = { version = "0.9.0", default-features = false }
 yeslogic-fontconfig-sys = "6.0.1"
+zune-jpeg = "0.5.15"
 
 [profile.release]
 lto = "thin"
