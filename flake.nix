@@ -45,7 +45,7 @@
           };
           cargoLock = {
             lockFile = ./Cargo.lock;
-            outputHashes."vte-0.15.0" = "sha256-pKVGaQIZs/Ox4eBABRao0AOmoauxETEtwHy/ZYVx2WQ=";
+            outputHashes."vte-0.15.0" = "sha256-a7CW7J0c6226WBLnagSWMod2jP3rJnnf/Xi83ec9fOc=";
           };
 
           nativeBuildInputs = [
