@@ -37,7 +37,8 @@ dispatching it truncated.
 - outputs for the application to collect: `take_responses()` (replies to
   status queries: DSR, DA, DECRQM, OSC 4/10/11/12 color queries, and
   DECRQSS for SGR, the scroll region and the cursor style), `take_title()`,
-  `take_bell()`, `take_notifications()`, `take_clipboard_write()` (OSC 52),
+  `take_bell()`, `take_notifications()` (notifications to show, close or
+  list: OSC 9, 777 and 99), `take_clipboard_write()` (OSC 52),
   `take_finished_command()` (OSC 133) and `take_dirty()`.
 - colors the program changed (OSC 4/10/11/12), which the renderer applies
   over the theme, and the configured defaults that queries report.

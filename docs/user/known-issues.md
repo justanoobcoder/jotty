@@ -247,7 +247,14 @@ nothing surprises you.
   over by `--single-instance` do get the environment of the command that
   asked.
 - The notification limit (a burst of 4, then one every 2 seconds) counts
-  the notifications of all windows of a process together.
+  the notifications of all windows of a process together. Updates of a
+  notification (OSC 99 with the same identifier) count too.
+- An OSC 99 notification with both an icon name and icon data sends both
+  to the notification daemon, which shows the image; kitty's protocol
+  prefers the name when such an icon is installed. Of several icon names,
+  only the first is tried. Icons are scaled down to 128 pixels.
+- Notification text with more than about 14 semicolons in it is cut at the
+  14th (the parser keeps 16 fields of an escape sequence).
 - **Client-side decorations come from sctk-adwaita.** On compositors without
   server-side decorations (GNOME/Mutter), the title bar imitates Adwaita
   rather than using GTK. Its light or dark theme is asked of the desktop
