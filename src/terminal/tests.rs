@@ -1500,8 +1500,8 @@ fn osc_4_and_104_take_many_colors() {
     let pairs: Vec<String> = (0..20).map(|i| format!("{i};#0000{i:02x}")).collect();
     t.feed(format!("\x1b]4;{}\x07", pairs.join(";")).as_bytes());
     let o = t.screen().color_overrides();
-    for i in 0..20 {
-        assert_eq!(o.palette[i], Some(Rgb::new(0, 0, i as u8)), "color {i}");
+    for (i, color) in (0u8..).zip(&o.palette[..20]) {
+        assert_eq!(*color, Some(Rgb::new(0, 0, i)), "color {i}");
     }
     let indexes: Vec<String> = (0..20).map(|i| i.to_string()).collect();
     t.feed(format!("\x1b]104;{}\x07", indexes.join(";")).as_bytes());
