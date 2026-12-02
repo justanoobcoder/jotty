@@ -43,7 +43,8 @@ flag set, `input::encode` uses `CSI number ; modifiers u` (or the
 Ctrl, Alt or Super are no longer ambiguous, so Shift+Enter, Ctrl+I and Tab
 all differ. The other flags add repeat and release events (a release is
 sent only for keys whose press went to the program), the shifted key and
-the base layout key (the Latin letter on a non-Latin layout's key),
+the base layout key (what the key types on a US layout, from the xkb
+name of the key, such as `AD01`),
 every key as an escape code including modifier keys, and the key's text.
 Plain Enter, Tab and Backspace keep their usual bytes unless every key is
 reported.

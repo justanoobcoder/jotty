@@ -11,6 +11,7 @@ CHANGELOG
 
 - Window titles and notifications with many semicolons in them are no longer cut short, and programs can set or reset any number of palette colors at once
 - Sixel images with text written over them no longer fall apart when the font size changes
+- Programs that use the kitty keyboard protocol and ask for alternate keys are told which US key was pressed on every layout, including AZERTY, Dvorak and punctuation keys, for shortcuts that go by the key's place
 
 ## 2.5.0
 
