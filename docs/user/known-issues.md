@@ -124,8 +124,7 @@ nothing surprises you.
   Changing the number of color registers or the image size with
   XTSMGRAPHICS isn't supported. In sixel display mode (DECSDM, mode 80),
   images go at the top left and are cut at the bottom of the screen, as in
-  xterm. Cells a sixel image covers are cut out of it at the cell size it
-  was placed with; after a font size change the cut is off. An image may
+  xterm. An image may
   allocate and paint 16384 pixels per byte it is sent in (a real image
   needs at most about 7000); what it draws past that is dropped, so a few
   bytes can't cost a full canvas. Still, heavily repeated sixels make a

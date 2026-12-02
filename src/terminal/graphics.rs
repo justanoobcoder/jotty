@@ -8,7 +8,7 @@
 //! Virtual placements (`U=1`) are not drawn at a position; cells holding
 //! [`PLACEHOLDER`] show parts of them instead.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CString, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{self, SeekFrom};
@@ -188,6 +188,119 @@ impl Placement {
             ..*self
         })
     }
+}
+
+/// Whether `p` is a sixel placement that reaches into `lines` × `columns`
+/// with cells of `cell` pixels.
+fn overlaps_sixel(
+    p: &Placement,
+    lines: &Range<i64>,
+    columns: &Range<usize>,
+    cell: (u32, u32),
+) -> bool {
+    // Cheap tests first: this runs for text printed while a sixel image is
+    // anywhere in the history.
+    if !p.sixel || p.line >= lines.end || p.col >= columns.end {
+        return false;
+    }
+    let (l, c) = (p.lines(cell), p.columns(cell));
+    lines.start < l.end && columns.start < c.end
+}
+
+/// Cuts `lines` × `columns` out of the sixel placements among
+/// `placements`, keeping what is left of each in up to four pieces.
+/// Returns whether one was cut away entirely.
+fn cut_sixels(
+    placements: &mut Vec<Placement>,
+    lines: &Range<i64>,
+    columns: &Range<usize>,
+    cell: (u32, u32),
+) -> bool {
+    let mut kept = Vec::with_capacity(placements.len() + 3);
+    let mut cut = false;
+    for p in placements.drain(..) {
+        if !overlaps_sixel(&p, lines, columns, cell) {
+            kept.push(p);
+            continue;
+        }
+        let (l, c) = (p.lines(cell), p.columns(cell));
+        let hit_lines = l.start.max(lines.start)..l.end.min(lines.end);
+        let hit_columns = c.start.max(columns.start)..c.end.min(columns.end);
+        let pieces = [
+            (l.start..hit_lines.start, c.clone()),
+            (hit_lines.end..l.end, c.clone()),
+            (hit_lines.clone(), c.start..hit_columns.start),
+            (hit_lines.clone(), hit_columns.end..c.end),
+        ];
+        let before = kept.len();
+        kept.extend(
+            pieces
+                .into_iter()
+                .filter_map(|(lines, columns)| p.crop(lines, columns, cell)),
+        );
+        cut |= kept.len() == before;
+    }
+    *placements = kept;
+    cut
+}
+
+/// The pieces that a sixel image placed as `whole` shows with cells of
+/// `cell` pixels, given the `pieces` it showed with cells of `old` pixels:
+/// the cells that none of them covered stay cut out.
+fn recut(
+    whole: Placement,
+    pieces: &[Placement],
+    old: (u32, u32),
+    cell: (u32, u32),
+) -> Vec<Placement> {
+    let (lines, columns) = (whole.lines(old), whole.columns(old));
+    let width = columns.len();
+    let mut shown = vec![false; width * (lines.end - lines.start) as usize];
+    for p in pieces {
+        let (l, c) = (p.lines(old), p.columns(old));
+        let c = c.start.max(columns.start)..c.end.min(columns.end);
+        if c.is_empty() {
+            continue;
+        }
+        let c = c.start - columns.start..c.end - columns.start;
+        for line in l.start.max(lines.start)..l.end.min(lines.end) {
+            let row = (line - lines.start) as usize * width;
+            shown[row + c.start..row + c.end].fill(true);
+        }
+    }
+    // Each run of hidden cells in a row, and the line where the same run
+    // started in the rows above: cut as one rectangle, so that a block of
+    // text costs a few pieces rather than a few per row.
+    let mut kept = vec![whole];
+    let mut open: Vec<(Range<usize>, i64)> = Vec::new();
+    let mut runs = Vec::new();
+    for (line, row) in lines.clone().zip(shown.chunks(width)) {
+        runs.clear();
+        let mut col = 0;
+        while let Some(start) = row[col..].iter().position(|&s| !s).map(|i| col + i) {
+            col = row[start..]
+                .iter()
+                .position(|&s| s)
+                .map_or(width, |i| start + i);
+            runs.push(columns.start + start..columns.start + col);
+        }
+        open.retain(|(run, first)| {
+            let goes_on = runs.contains(run);
+            if !goes_on {
+                cut_sixels(&mut kept, &(*first..line), run, cell);
+            }
+            goes_on
+        });
+        for run in &runs {
+            if !open.iter().any(|(r, _)| r == run) {
+                open.push((run.clone(), line));
+            }
+        }
+    }
+    for (run, first) in open {
+        cut_sixels(&mut kept, &(first..lines.end), &run, cell);
+    }
+    kept
 }
 
 /// A parsed command: the keys of the control data.
@@ -470,11 +583,58 @@ impl Graphics {
         if cell == self.cell {
             return;
         }
-        self.cell = cell;
-        // Placements span other lines now: found again on the next scan.
+        let old = std::mem::replace(&mut self.cell, cell);
         if self.may_have_sixels() {
+            self.recut_sixels(old);
+            // Placements span other lines now: found again on the next scan.
             self.sixel_end = i64::MAX;
         }
+    }
+
+    /// Cuts the sixel images again after the cell size was `old`: each is
+    /// shown at its pixel size from where it was placed, without the cells
+    /// that were cut out of it, which stay where the text is.
+    fn recut_sixels(&mut self, old: (u32, u32)) {
+        // A piece's source starts a whole number of `old` cells into its
+        // image, so any piece tells where the image was placed. Pieces that
+        // moved apart (a region scroll through the image) are cut apart.
+        let origin = |p: &Placement| {
+            let line = p.line - i64::from(p.source[1] / old.1);
+            let col = p.col.saturating_sub((p.source[0] / old.0) as usize);
+            (p.image, line, col)
+        };
+        let mut groups: HashMap<(u64, i64, usize), Vec<Placement>> = HashMap::new();
+        for p in self.placements.iter().filter(|p| p.sixel) {
+            groups.entry(origin(p)).or_default().push(*p);
+        }
+        let mut placements = Vec::with_capacity(self.placements.len());
+        for p in &self.placements {
+            if !p.sixel {
+                placements.push(*p);
+                continue;
+            }
+            // The image takes the place of its first piece.
+            let (uid, line, col) = origin(p);
+            let Some(pieces) = groups.remove(&(uid, line, col)) else {
+                continue;
+            };
+            match self.image(uid) {
+                Some(image) => {
+                    let whole = Placement {
+                        line,
+                        col,
+                        source: [0, 0, image.width, image.height],
+                        ..*p
+                    };
+                    placements.extend(recut(whole, &pieces, old, self.cell));
+                }
+                None => placements.extend(pieces),
+            }
+        }
+        self.placements = placements;
+        let excess = self.placements.len().saturating_sub(MAX_PLACEMENTS);
+        self.placements.drain(..excess);
+        self.drop_unreachable();
     }
 
     /// Handles a command: the APC body after the `G`.
@@ -764,22 +924,13 @@ impl Graphics {
             return;
         }
         let cell = self.cell;
-        // Cheap tests first: this runs for text printed while a sixel image
-        // is anywhere in the history.
-        let overlaps = |p: &Placement| {
-            if !p.sixel || p.line >= lines.end || p.col >= columns.end {
-                return false;
-            }
-            let (l, c) = (p.lines(cell), p.columns(cell));
-            lines.start < l.end && columns.start < c.end
-        };
         let mut end = i64::MIN;
         let mut hit = false;
         for p in &self.placements {
             if p.sixel {
                 end = end.max(p.lines(cell).end);
             }
-            if overlaps(p) {
+            if overlaps_sixel(p, &lines, &columns, cell) {
                 hit = true;
                 break;
             }
@@ -788,31 +939,7 @@ impl Graphics {
             self.sixel_end = end;
             return;
         }
-        let mut kept = Vec::with_capacity(self.placements.len() + 3);
-        let mut cut = false;
-        for p in std::mem::take(&mut self.placements) {
-            if !overlaps(&p) {
-                kept.push(p);
-                continue;
-            }
-            let (l, c) = (p.lines(cell), p.columns(cell));
-            let hit_lines = l.start.max(lines.start)..l.end.min(lines.end);
-            let hit_columns = c.start.max(columns.start)..c.end.min(columns.end);
-            let pieces = [
-                (l.start..hit_lines.start, c.clone()),
-                (hit_lines.end..l.end, c.clone()),
-                (hit_lines.clone(), c.start..hit_columns.start),
-                (hit_lines.clone(), hit_columns.end..c.end),
-            ];
-            let before = kept.len();
-            kept.extend(
-                pieces
-                    .into_iter()
-                    .filter_map(|(lines, columns)| p.crop(lines, columns, cell)),
-            );
-            cut |= kept.len() == before;
-        }
-        self.placements = kept;
+        let cut = cut_sixels(&mut self.placements, &lines, &columns, cell);
         let excess = self.placements.len().saturating_sub(MAX_PLACEMENTS);
         self.placements.drain(..excess);
         self.sixel_end = self
