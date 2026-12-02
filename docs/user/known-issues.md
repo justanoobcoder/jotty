@@ -165,8 +165,7 @@ nothing surprises you.
   prompt types `[<0;5;3M` or the like into its command line.
 - The **bell** only marks an unfocused window urgent; there is no sound or
   visual bell.
-- **Notifications**: kitty's `OSC 99` is not supported, only `OSC 9` and
-  `OSC 777`. Clicking a notification focuses the window only with a
+- **Notifications**: clicking a notification focuses the window only with a
   notification daemon that sends activation tokens.
   A burst of 4 is shown, then one every 2 seconds; the rest are dropped, as
   they are for 30 seconds after failing to reach the session bus.
