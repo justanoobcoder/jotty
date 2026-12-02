@@ -557,6 +557,23 @@ fn title_is_reported_once() {
 }
 
 #[test]
+fn long_strings_keep_every_semicolon() {
+    let text: Vec<String> = (0..20).map(|i| format!("part {i}")).collect();
+    let text = text.join(";");
+    let mut t = term(10, 1);
+    t.feed(format!("\x1b]2;{text}\x07").as_bytes());
+    assert_eq!(t.screen_mut().take_title().as_deref(), Some(text.as_str()));
+    t.feed(format!("\x1b]9;{text}\x07\x1b]99;;{text}\x07").as_bytes());
+    assert_eq!(
+        shown(&mut t),
+        [
+            Notification::new(None, text.clone()),
+            Notification::new(Some(text.clone()), String::new()),
+        ]
+    );
+}
+
+#[test]
 fn line_drawing_charset() {
     let mut t = term(10, 1);
     t.feed(b"\x1b(0lqk\x1b(Bq");
@@ -1474,6 +1491,20 @@ fn osc_4_palette_query_set_and_reset() {
         Some(Rgb::new(0, 0, 255))
     );
     t.feed(b"\x1b]104\x07");
+    assert!(t.screen().color_overrides().is_empty());
+}
+
+#[test]
+fn osc_4_and_104_take_many_colors() {
+    let mut t = term(10, 1);
+    let pairs: Vec<String> = (0..20).map(|i| format!("{i};#0000{i:02x}")).collect();
+    t.feed(format!("\x1b]4;{}\x07", pairs.join(";")).as_bytes());
+    let o = t.screen().color_overrides();
+    for i in 0..20 {
+        assert_eq!(o.palette[i], Some(Rgb::new(0, 0, i as u8)), "color {i}");
+    }
+    let indexes: Vec<String> = (0..20).map(|i| i.to_string()).collect();
+    t.feed(format!("\x1b]104;{}\x07", indexes.join(";")).as_bytes());
     assert!(t.screen().color_overrides().is_empty());
 }
 

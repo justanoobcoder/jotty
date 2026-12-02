@@ -794,6 +794,12 @@ fn rejoin<'a>(params: &[&'a [u8]]) -> Cow<'a, str> {
     }
 }
 
+/// The fields of OSC parameters, splitting the last one again: it keeps the
+/// rest of a long string, `;` included.
+fn fields<'a>(params: &[&'a [u8]]) -> impl Iterator<Item = &'a [u8]> {
+    params.iter().flat_map(|p| p.split(|&b| b == b';'))
+}
+
 /// A palette index in OSC 4 or 104.
 fn palette_index(text: &[u8]) -> Option<u8> {
     std::str::from_utf8(text).ok()?.parse().ok()
@@ -3536,12 +3542,13 @@ impl Perform for Screen {
                 self.dirty = true;
             }
             [b"4", pairs @ ..] => {
-                for [index, spec] in pairs.as_chunks::<2>().0 {
+                let mut fields = fields(pairs);
+                while let (Some(index), Some(spec)) = (fields.next(), fields.next()) {
                     let Some(index) = palette_index(index) else {
                         continue;
                     };
                     let i = usize::from(index);
-                    if *spec == b"?" {
+                    if spec == b"?" {
                         let rgb = self.colors.palette[i].unwrap_or(self.default_colors.palette[i]);
                         self.report_color(&format!("4;{index}"), rgb, bell_terminated);
                     } else if let Ok(rgb) = parse_color(spec) {
@@ -3555,7 +3562,7 @@ impl Perform for Screen {
                 self.dirty = true;
             }
             [b"104", indexes @ ..] => {
-                for i in indexes.iter().filter_map(|index| palette_index(index)) {
+                for i in fields(indexes).filter_map(palette_index) {
                     self.colors.palette[usize::from(i)] = None;
                 }
                 self.dirty = true;
