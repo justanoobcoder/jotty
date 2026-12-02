@@ -3,6 +3,10 @@ CHANGELOG
 
 ## Unreleased
 
+### Features
+
+- Programs can show notifications with kitty's notification protocol, with icons, buttons, urgency and sounds, update or close them later, and hear when you click or close them
+
 ## 2.5.0
 
 ### Features

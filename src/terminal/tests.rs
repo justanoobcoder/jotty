@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 use super::{
     Cell, ClipboardWrite, Color, CursorShape, CursorStyle, DefaultColors, Extra, Fed,
     FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseEncoding,
-    MouseMode, Notification, Row, Terminal, Underline, alone_width, never_joins,
+    MouseMode, Notification, NotifyRequest, Row, Sound, Terminal, Underline, Urgency, alone_width,
+    never_joins,
 };
 use crate::color::Rgb;
 use crate::search::Direction;
@@ -1997,10 +1998,10 @@ fn osc_9_notification() {
     t.feed(b"\x1b]9;Build done; 3 warnings\x07");
     assert_eq!(
         t.screen_mut().take_notifications(),
-        [Notification {
-            title: None,
-            body: "Build done; 3 warnings".into()
-        }]
+        [NotifyRequest::Show(Notification::new(
+            None,
+            "Build done; 3 warnings".into()
+        ))]
     );
     assert!(t.screen_mut().take_notifications().is_empty());
 }
@@ -2020,18 +2021,12 @@ fn osc_777_notification() {
     assert_eq!(
         t.screen_mut().take_notifications(),
         [
-            Notification {
-                title: Some("make".into()),
-                body: "Done; all tests pass".into()
-            },
-            Notification {
-                title: None,
-                body: "No title".into()
-            },
-            Notification {
-                title: Some("Only title".into()),
-                body: String::new()
-            },
+            NotifyRequest::Show(Notification::new(
+                Some("make".into()),
+                "Done; all tests pass".into()
+            )),
+            NotifyRequest::Show(Notification::new(None, "No title".into())),
+            NotifyRequest::Show(Notification::new(Some("Only title".into()), String::new())),
         ]
     );
 }
@@ -2045,7 +2040,239 @@ fn notifications_are_bounded() {
     }
     let n = t.screen_mut().take_notifications();
     assert_eq!(n.len(), 4);
-    assert_eq!(n[0].body.chars().count(), 1024);
+    let NotifyRequest::Show(first) = &n[0] else {
+        panic!("not a notification: {:?}", n[0]);
+    };
+    assert_eq!(first.body.chars().count(), 1024);
+}
+
+/// Standard base64 with padding, for OSC 99 payloads.
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The notifications a terminal was asked to show, failing on other
+/// requests.
+fn shown(t: &mut Terminal) -> Vec<Notification> {
+    t.screen_mut()
+        .take_notifications()
+        .into_iter()
+        .map(|r| match r {
+            NotifyRequest::Show(n) => n,
+            other => panic!("not a notification: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn osc_99_title_only() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;;Hello world\x1b\\");
+    assert_eq!(
+        shown(&mut t),
+        [Notification::new(Some("Hello world".into()), String::new())]
+    );
+}
+
+#[test]
+fn osc_99_chunks_make_one_notification() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;i=1:d=0;Hello world\x1b\\");
+    assert!(t.screen_mut().take_notifications().is_empty());
+    t.feed(b"\x1b]99;i=1:p=body:d=0;This is\x1b\\\x1b]99;i=1:p=body; cool; really\x1b\\");
+    assert_eq!(
+        shown(&mut t),
+        [Notification {
+            id: Some("1".into()),
+            ..Notification::new(Some("Hello world".into()), "This is cool; really".into())
+        }]
+    );
+}
+
+#[test]
+fn osc_99_chunks_of_different_notifications_dont_mix() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;i=a:d=0;A\x1b\\\x1b]99;i=b:d=0;B\x1b\\");
+    t.feed(b"\x1b]99;i=a:p=body;a\x1b\\\x1b]99;i=b:p=body;b\x1b\\");
+    let titles: Vec<_> = shown(&mut t)
+        .into_iter()
+        .map(|n| (n.id.unwrap(), n.title.unwrap(), n.body))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("a".into(), "A".into(), "a".into()),
+            ("b".into(), "B".into(), "b".into())
+        ]
+    );
+}
+
+#[test]
+fn osc_99_base64_chunks_are_decoded_one_by_one() {
+    let mut t = term(10, 1);
+    // Each chunk padded: decoding the joined text would garble the second.
+    let (a, b) = (base64(b"hi"), base64("ünïcode".as_bytes()));
+    t.feed(format!("\x1b]99;i=x:e=1:d=0;{a}\x1b\\\x1b]99;i=x:e=1;{b}\x1b\\").as_bytes());
+    assert_eq!(shown(&mut t)[0].title.as_deref(), Some("hiünïcode"));
+}
+
+#[test]
+fn osc_99_without_title_uses_the_body() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;p=body;Only a body\x1b\\\x1b]99;p=body;\x1b\\");
+    assert_eq!(
+        shown(&mut t),
+        [Notification::new(Some("Only a body".into()), String::new())]
+    );
+}
+
+#[test]
+fn osc_99_metadata() {
+    let mut t = term(10, 1);
+    let (app, icon, sound, kind) = (
+        base64(b"myapp"),
+        base64(b"error"),
+        base64(b"silent"),
+        base64(b"im.received"),
+    );
+    t.feed(
+        format!(
+            "\x1b]99;i=n:d=0:a=report,-focus:c=1:u=2:w=5000:o=invisible:f={app}:n={icon}:\
+             s={sound}:t={kind}:Z=unknown;Title\x1b\\"
+        )
+        .as_bytes(),
+    );
+    t.feed("\x1b]99;i=n:p=buttons;Yes\u{2028}No\u{2028}\x1b\\".as_bytes());
+    let n = &shown(&mut t)[0];
+    assert!(!n.focus && n.report && n.report_close && n.only_invisible);
+    assert_eq!(n.urgency, Some(Urgency::Critical));
+    assert_eq!(n.expire_ms, Some(5000));
+    assert_eq!(n.app_name.as_deref(), Some("myapp"));
+    assert_eq!(n.icon_name.as_deref(), Some("dialog-error"));
+    assert_eq!(n.sound, Sound::Silent);
+    assert_eq!(n.category.as_deref(), Some("im.received"));
+    assert_eq!(n.buttons, ["Yes", "No"]);
+}
+
+#[test]
+fn osc_99_report_keeps_focus_unless_turned_off() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;a=report;T\x1b\\\x1b]99;w=-1:u=7:o=sometimes;T\x1b\\");
+    let n = shown(&mut t);
+    assert!(n[0].focus && n[0].report);
+    // Unknown values leave the defaults.
+    assert_eq!(n[1].expire_ms, None);
+    assert_eq!(n[1].urgency, None);
+    assert!(!n[1].only_invisible);
+}
+
+#[test]
+fn osc_99_identifiers_are_sanitized() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;i=a$b\\c!d+e.f_g-h;T\x1b\\");
+    assert_eq!(shown(&mut t)[0].id.as_deref(), Some("abcd+e.f_g-h"));
+}
+
+#[test]
+fn osc_99_close_and_alive() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;i=x:p=close;\x1b\\\x1b]99;p=close;\x1b\\");
+    t.feed(b"\x1b]99;i=q:p=alive;\x1b\\\x1b]99;p=alive;\x1b\\");
+    assert_eq!(
+        t.screen_mut().take_notifications(),
+        [
+            NotifyRequest::Close("x".into()),
+            NotifyRequest::Alive("q".into()),
+            NotifyRequest::Alive("0".into()),
+        ]
+    );
+}
+
+#[test]
+fn osc_99_query_reports_what_is_supported() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;i=q:p=?;\x1b\\");
+    let reply = String::from_utf8(t.screen_mut().take_responses()).unwrap();
+    assert!(reply.starts_with("\x1b]99;i=q:p=?;a=focus,report:c=1:o=unfocused,invisible:"));
+    assert!(reply.contains(":p=title,body,?,close,alive,icon,buttons:"));
+    assert!(reply.ends_with(":u=0,1,2:w=1\x1b\\"));
+    t.feed(b"\x1b]99;p=?;\x07");
+    let reply = String::from_utf8(t.screen_mut().take_responses()).unwrap();
+    assert!(reply.starts_with("\x1b]99;i=0:p=?;") && reply.ends_with('\x07'));
+    assert!(t.screen_mut().take_notifications().is_empty());
+}
+
+#[test]
+fn osc_99_ignores_unknown_payload_types() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;p=sparkles;T\x1b\\\x1b]99;e=1;not base64!\x1b\\");
+    assert!(t.screen_mut().take_notifications().is_empty());
+}
+
+#[test]
+fn osc_99_icons_are_decoded_and_cached() {
+    let mut t = term(10, 1);
+    let png = super::icon::png(2, 1, [10, 20, 30, 255]);
+    // An icon alone is only cached. It may come in chunks, each encoded on
+    // its own.
+    let (head, tail) = png.split_at(png.len() / 2 + 1);
+    let (head, tail) = (base64(head), base64(tail));
+    t.feed(format!("\x1b]99;i=i:g=logo:p=icon:e=1:d=0;{head}\x1b\\").as_bytes());
+    t.feed(format!("\x1b]99;i=i:p=icon:e=1;{tail}\x1b\\").as_bytes());
+    assert!(t.screen_mut().take_notifications().is_empty());
+    t.feed(b"\x1b]99;g=logo;With the icon\x1b\\\x1b]99;g=other;Without\x1b\\");
+    let n = shown(&mut t);
+    let icon = n[0].icon.as_deref().unwrap().get().unwrap();
+    assert_eq!((icon.width, icon.height), (2, 1));
+    assert_eq!(icon.rgba, [10, 20, 30, 255, 10, 20, 30, 255]);
+    assert!(n[1].icon.is_none());
+    // A reset keeps the cache.
+    t.feed(b"\x1bc\x1b]99;g=logo;Again\x1b\\");
+    assert!(shown(&mut t)[0].icon.is_some());
+}
+
+#[test]
+fn osc_99_bad_icons_are_dropped() {
+    let mut t = term(10, 1);
+    let junk = base64(b"not an image");
+    t.feed(format!("\x1b]99;g=k:p=icon:e=1:d=0;{junk}\x1b\\\x1b]99;g=k;T\x1b\\").as_bytes());
+    let n = shown(&mut t);
+    assert_eq!(n.len(), 1);
+    // Parsing doesn't decode it: that waits until it is shown.
+    let icon = n[0].icon.as_deref().unwrap();
+    assert_eq!(icon.size(), b"not an image".len());
+    assert!(icon.get().is_none());
+}
+
+#[test]
+fn osc_99_characters_split_across_chunks() {
+    let mut t = term(10, 1);
+    let text = "ünï".as_bytes();
+    let (a, b) = (base64(&text[..1]), base64(&text[1..]));
+    t.feed(format!("\x1b]99;i=s:e=1:d=0;{a}\x1b\\\x1b]99;i=s:e=1;{b}\x1b\\").as_bytes());
+    assert_eq!(shown(&mut t)[0].title.as_deref(), Some("ünï"));
+}
+
+#[test]
+fn osc_99_reset_drops_unfinished_chunks() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]99;i=r:d=0;Before\x1bc\x1b]99;i=r;After\x1b\\");
+    assert_eq!(shown(&mut t)[0].title.as_deref(), Some("After"));
 }
 
 #[test]

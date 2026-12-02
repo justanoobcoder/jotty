@@ -6,14 +6,19 @@
 
 pub mod graphics;
 pub mod grid;
+mod icon;
+mod osc99;
 mod sixel;
 mod strings;
 
 use std::borrow::Cow;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use graphics::Graphics;
 pub use grid::{Cell, Color, Extra, Flags, Grid, Mark, Row, RowRef, Underline};
+pub use icon::{Icon, IconData};
+use osc99::Osc99;
 use strings::{StringTable, Table};
 use unicode_segmentation::GraphemeCursor;
 use vte::{Params, Perform};
@@ -530,9 +535,11 @@ pub struct Screen {
     /// The sixel image (`DCS q … ST`) being received.
     sixel: Option<Box<sixel::Decoder>>,
     bell: bool,
-    /// Desktop notifications programs asked for (OSC 9, OSC 777), oldest
-    /// first.
-    notifications: Vec<Notification>,
+    /// What programs asked of desktop notifications (OSC 9, OSC 777,
+    /// OSC 99), oldest first.
+    notifications: Vec<NotifyRequest>,
+    /// OSC 99 notifications still coming in chunks, and their icons.
+    osc99: Osc99,
     /// The last clipboard writes a program asked for (OSC 52).
     clipboard_write: ClipboardWrite,
     /// An image transmission waiting to be decoded, which nothing after it
@@ -620,12 +627,101 @@ impl Default for DefaultColors {
     }
 }
 
-/// A desktop notification a program asked for (OSC 9 or OSC 777).
+/// A desktop notification a program asked for (OSC 9, OSC 777 or OSC 99).
+/// All but the title and body come from OSC 99.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notification {
     /// OSC 9 has none; the window title stands in for it.
     pub title: Option<String>,
     pub body: String,
+    /// The program's identifier for it (`i`), which updates it, closes it
+    /// and goes back in reports. Only the characters the protocol allows.
+    pub id: Option<String>,
+    /// Clicking it focuses the window.
+    pub focus: bool,
+    /// Clicking it or its buttons is reported to the program.
+    pub report: bool,
+    /// Its closing is reported to the program.
+    pub report_close: bool,
+    /// Shown only while the window can't be seen, rather than only while
+    /// it isn't focused (`o=invisible`).
+    pub only_invisible: bool,
+    pub urgency: Option<Urgency>,
+    /// Milliseconds until it closes: `None` leaves it to the daemon,
+    /// `Some(0)` never closes it.
+    pub expire_ms: Option<u32>,
+    pub app_name: Option<String>,
+    /// A freedesktop icon name.
+    pub icon_name: Option<String>,
+    /// Decoded when the notification is sent to the daemon.
+    pub icon: Option<Arc<IconData>>,
+    pub sound: Sound,
+    pub category: Option<String>,
+    pub buttons: Vec<String>,
+}
+
+impl Default for Notification {
+    fn default() -> Self {
+        Notification {
+            title: None,
+            body: String::new(),
+            id: None,
+            focus: true,
+            report: false,
+            report_close: false,
+            only_invisible: false,
+            urgency: None,
+            expire_ms: None,
+            app_name: None,
+            icon_name: None,
+            icon: None,
+            sound: Sound::System,
+            category: None,
+            buttons: Vec::new(),
+        }
+    }
+}
+
+impl Notification {
+    /// A notification with only a title and a body, which a click focuses
+    /// the window for.
+    #[must_use]
+    pub fn new(title: Option<String>, body: String) -> Self {
+        Notification {
+            title,
+            body,
+            ..Notification::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Urgency {
+    Low,
+    Normal,
+    Critical,
+}
+
+/// The sound a notification plays.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Sound {
+    /// Whatever the daemon plays.
+    #[default]
+    System,
+    Silent,
+    /// A sound of the freedesktop sound naming specification.
+    Named(String),
+}
+
+/// What a program asked of desktop notifications.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotifyRequest {
+    Show(Notification),
+    /// Close the notification with this identifier (OSC 99 `p=close`).
+    Close(String),
+    /// Report the identifiers of the notifications still shown, answering
+    /// with this identifier (OSC 99 `p=alive`).
+    Alive(String),
 }
 
 /// Text a program asked to put on the clipboard and the primary selection
@@ -670,6 +766,9 @@ pub struct FinishedCommand {
 /// Notifications kept between two reads of the pty, so a flood of them
 /// can't fill the desktop.
 const MAX_PENDING_NOTIFICATIONS: usize = 4;
+/// Requests about notifications (showing, closing, listing) kept between
+/// two reads of the pty.
+const MAX_PENDING_REQUESTS: usize = 32;
 /// Characters kept of a notification's title and body.
 const MAX_NOTIFICATION_TEXT: usize = 1024;
 /// Characters kept of a window title (OSC 0/2).
@@ -831,6 +930,7 @@ impl Screen {
             sixel: None,
             bell: false,
             notifications: Vec::new(),
+            osc99: Osc99::default(),
             clipboard_write: ClipboardWrite::default(),
             decoding: None,
             dirty: true,
@@ -1118,15 +1218,28 @@ impl Screen {
         std::mem::take(&mut self.bell)
     }
 
-    /// Desktop notifications asked for since the last call.
-    pub fn take_notifications(&mut self) -> Vec<Notification> {
+    /// What programs asked of desktop notifications since the last call.
+    pub fn take_notifications(&mut self) -> Vec<NotifyRequest> {
         std::mem::take(&mut self.notifications)
     }
 
-    fn notify(&mut self, title: Option<&[u8]>, body: &[&[u8]]) {
-        if self.notifications.len() >= MAX_PENDING_NOTIFICATIONS {
+    /// Keeps a request, unless too many came since the last read.
+    fn push_notify_request(&mut self, request: NotifyRequest) {
+        let shown = || {
+            self.notifications
+                .iter()
+                .filter(|r| matches!(r, NotifyRequest::Show(_)))
+                .count()
+        };
+        if self.notifications.len() >= MAX_PENDING_REQUESTS
+            || matches!(request, NotifyRequest::Show(_)) && shown() >= MAX_PENDING_NOTIFICATIONS
+        {
             return;
         }
+        self.notifications.push(request);
+    }
+
+    fn notify(&mut self, title: Option<&[u8]>, body: &[&[u8]]) {
         let text = |s: &[u8]| {
             truncate(
                 String::from_utf8_lossy(s).into_owned(),
@@ -1138,7 +1251,25 @@ impl Screen {
         if body.is_empty() && title.is_none() {
             return;
         }
-        self.notifications.push(Notification { title, body });
+        self.push_notify_request(NotifyRequest::Show(Notification::new(title, body)));
+    }
+
+    /// OSC 99: kitty's desktop notifications.
+    fn osc99(&mut self, metadata: &[u8], payload: &[&[u8]], bell_terminated: bool) {
+        let action = self.osc99.handle(metadata, &payload.join(&b';'));
+        match action {
+            Some(osc99::Action::Show(notification)) => {
+                self.push_notify_request(NotifyRequest::Show(notification));
+            }
+            Some(osc99::Action::Close(id)) => self.push_notify_request(NotifyRequest::Close(id)),
+            Some(osc99::Action::Alive(id)) => self.push_notify_request(NotifyRequest::Alive(id)),
+            Some(osc99::Action::Query(id)) => {
+                let end = if bell_terminated { "\x07" } else { "\x1b\\" };
+                let reply = format!("\x1b]99;{}{end}", Osc99::capabilities(&id));
+                self.responses.extend_from_slice(reply.as_bytes());
+            }
+            None => {}
+        }
     }
 
     /// The longest command that finished since the last call.
@@ -2786,9 +2917,12 @@ impl Screen {
         let (width, height) = self.cell_size;
         // Replies, notifications, clipboard writes and finished commands
         // from before the reset are still due, the window keeps its title,
-        // and the command that runs goes on.
+        // the command that runs goes on, and notification icons stay
+        // cached.
         let responses = std::mem::take(&mut self.responses);
         let notifications = std::mem::take(&mut self.notifications);
+        let mut osc99 = std::mem::take(&mut self.osc99);
+        osc99.forget_unfinished();
         let clipboard_write = std::mem::take(&mut self.clipboard_write);
         let finished_command = self.finished_command.take();
         let command_start = self.command_start.take();
@@ -2800,6 +2934,7 @@ impl Screen {
         self.set_cell_size(width, height);
         self.responses = responses;
         self.notifications = notifications;
+        self.osc99 = osc99;
         self.clipboard_write = clipboard_write;
         self.finished_command = finished_command;
         self.command_start = command_start;
@@ -3439,6 +3574,7 @@ impl Perform for Screen {
             [b"9", body @ ..] => self.notify(None, body),
             // rxvt-unicode: OSC 777 ; notify ; title ; body.
             [b"777", b"notify", title, body @ ..] => self.notify(Some(title), body),
+            [b"99", metadata, payload @ ..] => self.osc99(metadata, payload, bell_terminated),
             [b"133", kind, rest @ ..] => {
                 let (row, col) = self.cursor();
                 let mark = match kind.first() {
