@@ -268,17 +268,37 @@ fn recut(
             shown[row + c.start..row + c.end].fill(true);
         }
     }
+    // Each run of hidden cells in a row, and the line where the same run
+    // started in the rows above: cut as one rectangle, so that a block of
+    // text costs a few pieces rather than a few per row.
     let mut kept = vec![whole];
-    for (line, row) in lines.zip(shown.chunks(width)) {
+    let mut open: Vec<(Range<usize>, i64)> = Vec::new();
+    let mut runs = Vec::new();
+    for (line, row) in lines.clone().zip(shown.chunks(width)) {
+        runs.clear();
         let mut col = 0;
         while let Some(start) = row[col..].iter().position(|&s| !s).map(|i| col + i) {
             col = row[start..]
                 .iter()
                 .position(|&s| s)
                 .map_or(width, |i| start + i);
-            let hidden = columns.start + start..columns.start + col;
-            cut_sixels(&mut kept, &(line..line + 1), &hidden, cell);
+            runs.push(columns.start + start..columns.start + col);
         }
+        open.retain(|(run, first)| {
+            let goes_on = runs.contains(run);
+            if !goes_on {
+                cut_sixels(&mut kept, &(*first..line), run, cell);
+            }
+            goes_on
+        });
+        for run in &runs {
+            if !open.iter().any(|(r, _)| r == run) {
+                open.push((run.clone(), line));
+            }
+        }
+    }
+    for (run, first) in open {
+        cut_sixels(&mut kept, &(first..lines.end), &run, cell);
     }
     kept
 }
