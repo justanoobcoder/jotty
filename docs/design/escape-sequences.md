@@ -44,7 +44,29 @@ the summary; `OSC 777 ; notify ; title ; body ST` (rxvt-unicode) gives both.
 A program can show 4 notifications at once, then one every 2 seconds; more
 are dropped. A click focuses the window when the daemon sends an
 activation token (version 1.2 of the notification specification);
-otherwise the window is only marked urgent. For long commands, the summary
+otherwise the window is only marked urgent.
+
+`OSC 99 ; metadata ; payload ST` is kitty's protocol (`terminal/osc99.rs`).
+Chunks (`d=0` until the last) are collected per identifier `i`, at most 8
+notifications at a time; each chunk's payload is decoded on its own when
+`e=1`. `p=title`, `body`, `buttons` (labels separated by U+2028) and `icon`
+add to the notification; `p=close` and `p=alive` go to the application,
+which knows what is shown; `p=?` is answered at once with what is supported:
+`a=focus,report`, `c=1`, `o=unfocused,invisible` (never `always`: every
+notification waits for the window to lose focus), `u=0,1,2`, `w=1`, the
+standard sounds and every payload type. Identifiers keep only
+`[a-zA-Z0-9_+.-]`, as they go back in reports. Icon data (PNG, JPEG or the
+first frame of a GIF, at most 1 MiB and 1024 pixels a side;
+`terminal/icon.rs`) is kept encoded and only decoded, once, when a
+notification with it goes to the daemon, past the focus check and the rate
+limit, so a flood of icons costs no more than its parsing; it is scaled
+down to 128 pixels. With `g` it is cached: 32 icons and 4 MiB at most, the
+least recently used dropped first. A reset keeps the cache but drops
+notifications still coming in chunks. The universal
+icon names (`error`, `warning`, `info`, ...) and sound names become their
+freedesktop names; without `n`, the application name `f` is tried as an
+icon name. Title and body are cut to 1024 characters, with control
+characters replaced by spaces; without a title, the body takes its place. For long commands, the summary
 is the command line (sent by fish 4, otherwise read from the screen after
 the `OSC 133 ; B` mark) and the body says how long it took and whether it
 failed.

@@ -67,7 +67,7 @@ and activates its own surface with it; compositors show such a request as
 urgency rather than moving focus. It asks once until the window is focused
 again.
 
-Notifications (OSC 9, OSC 777, and a command that ran for at least
+Notifications (OSC 9, OSC 777, OSC 99, and a command that ran for at least
 `window.command_notify_after` seconds, as shell integration reports it) are
 shown only while the window is unfocused and `window.notifications` is set,
 at most 4 at once and then one every 2 seconds. They go to the notification
@@ -83,6 +83,21 @@ daemon without activation tokens gets the urgency request instead. Signals
 are accepted only from the bus name that answered the `Notify` call. If the
 bus goes away, jotty connects again on the next notification; while it
 connects, up to 4 notifications wait.
+
+OSC 99 notifications add to this. One with `o=invisible` also waits for the
+compositor to mark the window `suspended`. `Notify` gets the program's
+application name and icon name, its buttons as actions numbered from 1
+(and no `default` action when the program wants neither focus nor
+reports), and the `urgency`, `sound-name` or `suppress-sound`, `category`
+and `image-data` hints. `notify.rs` remembers each one's window and
+identifier: a notification with the identifier of one still shown replaces
+it (`replaces_id`), and one sent before the first's id came waits for it.
+`p=close` calls `CloseNotification`, `p=alive` lists the identifiers still
+shown or on their way. Clicks are reported (`OSC 99 ; i=id ; ST`, or with
+the button's number) when the program asked with `a=report`, and
+`NotificationClosed` as `OSC 99 ; i=id:p=close ; ST` with `c=1`; without
+an identifier, `i=0`. A timeout `w` goes to the daemon, and a calloop timer
+also closes the notification then.
 
 For transparency, `app.rs` also sets a whole-surface opaque region when the
 opacity is 1.0. When `window.blur` is set, it asks
