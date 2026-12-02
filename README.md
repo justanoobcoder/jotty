@@ -15,31 +15,27 @@
 
 # Features
 
-- **Wayland native:** It speaks Wayland directly through
-  [smithay-client-toolkit](https://github.com/Smithay/client-toolkit).
-- **Input methods with surrounding text:** It implements
-  `text-input-unstable-v3`, including surrounding text. Input methods such as
-  fcitx5 or IBus can commit text, and delete text around the cursor.
-- **CPU or GPU renderer:** By default it draws on the CPU, repainting only
-  what changed, in about 30 MiB. With `renderer = "gpu"` it draws with
-  OpenGL ES 3 instead. See [Renderer](docs/user/appearance.md#renderer).
+- **Wayland native:** Talks to Wayland directly, with no X11 layer.
+- **Input methods:** Input methods such as fcitx5 and IBus work fully,
+  including those that edit the text around the cursor.
+- **CPU or GPU renderer:** Draws on the CPU by default, using little
+  memory, or on the GPU if you prefer.
+  See [Renderer](docs/user/appearance.md#renderer).
 - **Vi mode and search:** Move over the screen and scrollback with vim keys,
   select, yank and search without the mouse.
   See [Search and vi mode](docs/user/search-and-vi-mode.md).
-- **Hints:** Ctrl+Shift+E labels the links, paths, git and Nix hashes and
-  IP addresses on the screen. Type a label, then copy, open or insert the
-  text. See [Hints](docs/user/hints.md).
-- **Links and files:** Ctrl+click opens links, and images, videos and
-  documents named in the output. Ctrl+drag files out into other
-  applications, or drop files in to type their paths.
-  See [Links and files](docs/user/links-and-files.md).
+- **Hints:** Pick links, paths, hashes and other text on the screen without
+  the mouse. See [Hints](docs/user/hints.md).
+- **Links and files:** Open links and files named in the output, and drag
+  files in or out. See [Links and files](docs/user/links-and-files.md).
 - **Shell integration:** Jump between prompts, and select, copy or open a
   command's output. See [Shell integration](docs/user/shell-integration.md).
 - **Live config:** Saving the config file reloads every window, and
   `jotty config` opens a TUI to try options live.
   See [Configuration](docs/user/configuration.md).
-- **Single instance:** With `--single-instance`, new windows open in the
-  jotty already running. See [Single instance](docs/user/single-instance.md).
+- **Single instance:** All windows can share one process, so new windows
+  open faster and use less memory.
+  See [Single instance](docs/user/single-instance.md).
 
 ## Install
 
