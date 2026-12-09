@@ -217,7 +217,10 @@ nothing surprises you.
   they are password fields. zellij and tmux don't send that report, and
   their pty is always in raw mode, so a `sudo` prompt in their panes is not
   seen. The same goes for a prompt on the far side of `ssh`, or one from a
-  full-screen program that reads passwords itself.
+  full-screen program that reads passwords itself. A ditto client killed
+  outright (SIGKILL, a dropped ssh session) never says the prompt is over
+  nor leaves the alternate screen, so the shell after it keeps a password
+  field (no composition) until you run `reset`.
 - **The password state is only re-checked after a frame.** jotty reads the
   pty's echo setting when it draws. A program that turns echo back on
   without printing anything leaves the input method in password mode (no
