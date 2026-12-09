@@ -553,6 +553,9 @@ pub struct Screen {
     /// How the shell asked for clicks at its prompt to be reported
     /// (OSC 133;A;click_events), if it did.
     click_events: Option<ClickEvents>,
+    /// Whether the program in front, a multiplexer's focused pane, reported
+    /// that it reads a password (OSC 7700;password;1).
+    password_prompt: bool,
     /// When the running command started (OSC 133;C), and its command line.
     command_start: Option<(Instant, Option<String>)>,
     /// The longest command that finished (OSC 133;D) since the last
@@ -943,6 +946,7 @@ impl Screen {
             display_offset: 0,
             prompt_end: None,
             click_events: None,
+            password_prompt: false,
             command_start: None,
             finished_command: None,
             graphics: Default::default(),
@@ -984,6 +988,13 @@ impl Screen {
     #[must_use]
     pub fn is_alt_screen(&self) -> bool {
         self.alt_active
+    }
+
+    /// Whether the program in front reported that it reads a password
+    /// (OSC 7700;password;1), as a multiplexer does for its focused pane.
+    #[must_use]
+    pub fn password_prompt(&self) -> bool {
+        self.password_prompt
     }
 
     /// The cursor position as (row, column), always within the screen.
@@ -2716,6 +2727,9 @@ impl Screen {
             // Nothing shows the alternate screen's images again before the
             // next switch clears them, or draws over them.
             self.graphics[1].clear_all();
+            // A multiplexer runs on the alternate screen. If it ends without
+            // saying its pane stopped reading a password, this does.
+            self.password_prompt = false;
         }
         self.display_offset = 0;
         self.dirty = true;
@@ -3321,6 +3335,11 @@ impl Perform for Screen {
             ([], 'c') if raw(0) == 0 => self.responses.extend_from_slice(b"\x1b[?62;4;22c"),
             ([b'?'], 'S') => self.report_graphics_attribute(raw(0), raw(1)),
             ([b'>'], 'c') if raw(0) == 0 => self.responses.extend_from_slice(b"\x1b[>1;10;0c"),
+            // XTVERSION: name and version, which multiplexers such as ditto
+            // go by.
+            ([b'>'], 'q') if raw(0) == 0 => self.responses.extend_from_slice(
+                concat!("\x1bP>|jotty ", env!("CARGO_PKG_VERSION"), "\x1b\\").as_bytes(),
+            ),
             ([], 'n') => match raw(0) {
                 5 => self.responses.extend_from_slice(b"\x1b[0n"),
                 6 => {
@@ -3581,6 +3600,15 @@ impl Perform for Screen {
             [b"9", body @ ..] => self.notify(None, body),
             // rxvt-unicode: OSC 777 ; notify ; title ; body.
             [b"777", b"notify", title, body @ ..] => self.notify(Some(title), body),
+            // jotty private: the program in front reads a password (or no
+            // longer does). Other values are ignored.
+            [b"7700", b"password", value @ (b"0" | b"1")] => {
+                let on = *value == b"1";
+                if self.password_prompt != on {
+                    self.password_prompt = on;
+                    self.dirty = true;
+                }
+            }
             [b"99", metadata, payload @ ..] => self.osc99(metadata, payload, bell_terminated),
             [b"133", kind, rest @ ..] => {
                 let (row, col) = self.cursor();

@@ -3798,10 +3798,14 @@ impl TermWindow {
             logical(cell.height).max(1),
         );
         // A password prompt (echo off) tells the input method to pass keys
-        // through as typed. Inside a multiplexer this sees only its raw mode.
+        // through as typed. Inside a multiplexer the pty is in raw mode, so
+        // the multiplexer reports its pane's prompt (OSC 7700;password).
         // The search bar and vi mode take keys themselves, so they never are.
         let own_input = self.search.is_some() || self.vi.is_some();
-        let content = Content::new(self.pty.password_input(), own_input);
+        let content = Content::new(
+            self.pty.password_input() || screen.password_prompt(),
+            own_input,
+        );
         if !force
             && surrounding == self.ime.surrounding
             && rect == self.ime_cursor_rect
