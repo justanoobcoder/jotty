@@ -5,6 +5,7 @@ CHANGELOG
 
 ### Features
 
+- Password prompts in ditto panes are passed to the input method as password fields, so it types the keys as they are
 - Programs can show notifications with kitty's notification protocol, with icons, buttons, urgency and sounds, update or close them later, and hear when you click or close them
 
 ### Fixes

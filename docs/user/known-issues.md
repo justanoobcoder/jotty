@@ -212,11 +212,12 @@ nothing surprises you.
   equals the cursor. A selection on the screen isn't part of the text
   being typed, and typing doesn't replace it, so an input method that
   took it for one would delete the wrong text.
-- **Password prompts are only seen in jotty's own pty.** Inside a
-  multiplexer (zellij, tmux) jotty's pty is the multiplexer's, which is
-  always in raw mode, so a `sudo` prompt in a pane is not reported as a
-  password field. The same goes for a prompt on the far side of `ssh`, or
-  one from a full-screen program that reads passwords itself.
+- **Password prompts are only seen in jotty's own pty, or when a
+  multiplexer reports them.** ditto reports the prompts in its panes, so
+  they are password fields. zellij and tmux don't send that report, and
+  their pty is always in raw mode, so a `sudo` prompt in their panes is not
+  seen. The same goes for a prompt on the far side of `ssh`, or one from a
+  full-screen program that reads passwords itself.
 - **The password state is only re-checked after a frame.** jotty reads the
   pty's echo setting when it draws. A program that turns echo back on
   without printing anything leaves the input method in password mode (no

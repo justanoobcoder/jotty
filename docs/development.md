@@ -171,7 +171,7 @@ The tests don't need a compositor, GPU or display:
 
 | Area | What is tested |
 | --- | --- |
-| `terminal/tests.rs` | Escape sequences against expected grid contents: movement, erase, insert/delete, scroll regions, SGR, alternate screen, wide characters, grapheme clusters, charsets, reports (DECRQM, color queries), hyperlinks, resize and reflow, scrollback view, OSC 133, notifications (OSC 9, OSC 777, OSC 99), OSC 52, kitty graphics and sixel placement, pausing for an image to decode, and a garbage-input fuzz test |
+| `terminal/tests.rs` | Escape sequences against expected grid contents: movement, erase, insert/delete, scroll regions, SGR, alternate screen, wide characters, grapheme clusters, charsets, reports (DECRQM, color queries), hyperlinks, resize and reflow, scrollback view, OSC 133, OSC 7700 password reports, notifications (OSC 9, OSC 777, OSC 99), OSC 52, kitty graphics and sixel placement, pausing for an image to decode, and a garbage-input fuzz test |
 | `terminal/graphics.rs` | Kitty graphics commands: transmission in chunks, placement, deletion, queries and replies, count and size limits, which images decode on the event loop, refused files, placeholder cells |
 | `terminal/sixel.rs` | Sixel decoding: bands, repeats, colors (RGB and HLS), raster attributes, the pixel aspect ratio, and the canvas and budget limits |
 | `terminal/grid.rs` | Scrolling, history bounds, resize |

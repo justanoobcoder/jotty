@@ -107,6 +107,9 @@ Input methods then pass keys through as typed. While the search bar or vi
 mode is open, the purpose stays `terminal`: jotty takes those keys itself.
 jotty checks the pty's settings after every frame, so it notices once the
 prompt is drawn.
+A multiplexer's pty is always in raw mode, so a multiplexer that sends
+`OSC 7700 ; password ; 1` when its focused pane reads a password (and `0`
+when it stops) gets the same treatment (see `escape-sequences.md`).
 
 A terminal doesn't know what text is being edited; the shell does. The
 surrounding text is therefore approximated as **the cursor's row**, starting

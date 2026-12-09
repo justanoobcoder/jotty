@@ -76,6 +76,14 @@ any program, or a file shown with `cat`, could read the clipboard. With
 `osc52 = false` writes are dropped too; the terminfo entry still
 advertises `Ms`.
 
+**Password prompts (OSC 7700).** `OSC 7700 ; password ; 1 ST` says the
+program in front, a multiplexer's focused pane, is reading a password;
+`OSC 7700 ; password ; 0 ST` says it no longer is. This is jotty's own
+sequence, for programs whose pty jotty can't read the echo setting of. While
+it is on, input methods get a password field. Any other value is ignored.
+A full reset and leaving the alternate screen turn it off, so a multiplexer
+that ends without sending `0` doesn't leave it on.
+
 **Shell marks (OSC 133).** `A` marks the start of the prompt, `B` its end,
 `C` the start of a command's output, and `D ; status` its end. Selecting a
 command's output needs `A` (where it ends) and `C`, or `B` for a one-row
