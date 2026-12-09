@@ -2084,6 +2084,61 @@ fn osc_9_notification() {
 }
 
 #[test]
+fn osc_7700_password_sets_and_clears() {
+    let mut t = term(10, 1);
+    assert!(!t.screen().password_prompt());
+    t.feed(b"\x1b]7700;password;1\x1b\\");
+    assert!(t.screen().password_prompt());
+    t.feed(b"\x1b]7700;password;0\x07");
+    assert!(!t.screen().password_prompt());
+    t.feed(b"\x1b]7700;password;1\x07");
+    assert!(t.screen().password_prompt());
+}
+
+#[test]
+fn osc_7700_password_ignores_other_values() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]7700;password;1\x07");
+    for bad in [
+        &b"\x1b]7700;password;2\x07"[..],
+        b"\x1b]7700;password;\x07",
+        b"\x1b]7700;password\x07",
+        b"\x1b]7700;password;11\x07",
+        b"\x1b]7700;other;0\x07",
+        b"\x1b]7700;password;0;x\x07",
+    ] {
+        t.feed(bad);
+        assert!(t.screen().password_prompt(), "{bad:?}");
+    }
+}
+
+#[test]
+fn osc_7700_password_change_marks_dirty() {
+    let mut t = term(10, 1);
+    let _ = t.screen_mut().take_dirty();
+    t.feed(b"\x1b]7700;password;1\x07");
+    assert!(t.screen_mut().take_dirty());
+    t.feed(b"\x1b]7700;password;1\x07");
+    assert!(!t.screen_mut().take_dirty());
+}
+
+#[test]
+fn ris_clears_the_password_prompt() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b]7700;password;1\x07\x1bc");
+    assert!(!t.screen().password_prompt());
+}
+
+#[test]
+fn leaving_the_alternate_screen_clears_the_password_prompt() {
+    let mut t = term(10, 1);
+    t.feed(b"\x1b[?1049h\x1b]7700;password;1\x07");
+    assert!(t.screen().password_prompt());
+    t.feed(b"\x1b[?1049l");
+    assert!(!t.screen().password_prompt());
+}
+
+#[test]
 fn osc_9_conemu_subcommands_are_not_notifications() {
     let mut t = term(10, 1);
     t.feed(b"\x1b]9;4;1;50\x07\x1b]9;1;100\x1b\\\x1b]9;\x07");
