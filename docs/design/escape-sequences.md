@@ -82,7 +82,9 @@ program in front, a multiplexer's focused pane, is reading a password;
 sequence, for programs whose pty jotty can't read the echo setting of. While
 it is on, input methods get a password field. Any other value is ignored.
 A full reset and leaving the alternate screen turn it off, so a multiplexer
-that ends without sending `0` doesn't leave it on.
+that ends without sending `0` doesn't leave it on. A multiplexer can tell
+it runs in jotty from the reply to `CSI > q` (XTVERSION):
+`DCS > | jotty <version> ST`.
 
 **Shell marks (OSC 133).** `A` marks the start of the prompt, `B` its end,
 `C` the start of a command's output, and `D ; status` its end. Selecting a

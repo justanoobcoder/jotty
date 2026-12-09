@@ -3335,6 +3335,11 @@ impl Perform for Screen {
             ([], 'c') if raw(0) == 0 => self.responses.extend_from_slice(b"\x1b[?62;4;22c"),
             ([b'?'], 'S') => self.report_graphics_attribute(raw(0), raw(1)),
             ([b'>'], 'c') if raw(0) == 0 => self.responses.extend_from_slice(b"\x1b[>1;10;0c"),
+            // XTVERSION: name and version, which multiplexers such as ditto
+            // go by.
+            ([b'>'], 'q') if raw(0) == 0 => self.responses.extend_from_slice(
+                concat!("\x1bP>|jotty ", env!("CARGO_PKG_VERSION"), "\x1b\\").as_bytes(),
+            ),
             ([], 'n') => match raw(0) {
                 5 => self.responses.extend_from_slice(b"\x1b[0n"),
                 6 => {

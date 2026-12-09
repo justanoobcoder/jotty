@@ -2004,6 +2004,14 @@ fn reports_sixel_support() {
 }
 
 #[test]
+fn reports_name_and_version() {
+    let mut t = term(80, 24);
+    t.feed(b"\x1b[>q\x1b[>0q\x1b[>1q");
+    let reply = concat!("\x1bP>|jotty ", env!("CARGO_PKG_VERSION"), "\x1b\\");
+    assert_eq!(t.screen_mut().take_responses(), reply.repeat(2).as_bytes());
+}
+
+#[test]
 fn reports_pixel_sizes() {
     let mut t = term(80, 24);
     t.screen_mut().set_cell_size(9, 18);
