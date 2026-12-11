@@ -283,6 +283,10 @@ nothing surprises you.
 - Block (rectangular) selection is only available in vi mode, not with the
   mouse. The selection is kept while output goes elsewhere, but cleared
   when its text changes or it scrolls out of the history.
+- **Search** highlights matches only while its bar is open, so not for `n`
+  and `N` in vi mode. After the window is resized, no match may have the
+  current one's color until the next key. When output brings the first
+  match, it is highlighted, but the bar says "not found" until the next key.
 - Vi mode has motions, visual modes, yank and search, but not vim's text
   objects (`iw`), marks or registers. `G` goes to the bottom of the
   screen.
