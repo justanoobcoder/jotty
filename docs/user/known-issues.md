@@ -234,6 +234,15 @@ nothing surprises you.
 - **The windows of a process go down together.** Ctrl+Shift+N, and every
   window of a single instance, run in one process, so a crash closes all
   of them.
+- **The question before closing a window** (`window.confirm_close`) only
+  looks at the program in the foreground. Closing ends jobs in the
+  background (`make &`) and loops made of the shell's own commands without
+  asking. A multiplexer is known by its program's name, so one started by
+  a script is asked about. A shell started in another (`bash` in fish), or
+  with `jotty -e fish`, is asked about even at its prompt, and a program
+  that replaced the shell (`exec nvim`) isn't. Text or files dropped on the
+  window while it asks still reach the program. If the program ends
+  meanwhile, the question stays until it is answered.
 - `--single-instance` leaves its lock file in `$XDG_RUNTIME_DIR` (removing
   it would race with a jotty starting at the same time), and a jotty that
   starts while the serving one is stalled waits 5 seconds for its answer

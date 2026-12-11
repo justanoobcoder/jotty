@@ -55,6 +55,9 @@ copy_notice = true
 # window isn't focused, show a notification (needs `notifications` and shell
 # integration, see the docs). 0 turns it off.
 command_notify_after = 10
+# Ask before closing a window that a program is still running in, other
+# than a shell at its prompt or a multiplexer (ditto, tmux, zellij, screen).
+confirm_close = true
 # Open each new window in the jotty already running for this Wayland display
 # and config file instead of starting another process, as --single-instance
 # does. Takes effect when jotty starts.

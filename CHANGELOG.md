@@ -5,6 +5,7 @@ CHANGELOG
 
 ### Features
 
+- Closing a window while a program runs in it now asks first. Windows with only a shell prompt, or with ditto, tmux, zellij or screen, still close at once. Turn it off with `window.confirm_close = false`
 - Password prompts in ditto panes are passed to the input method as password fields, so it types the keys as they are
 - Programs can show notifications with kitty's notification protocol, with icons, buttons, urgency and sounds, update or close them later, and hear when you click or close them
 

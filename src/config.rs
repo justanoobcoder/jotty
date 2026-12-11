@@ -239,6 +239,8 @@ pub struct WindowConfig {
     /// Seconds a command must run for a notification when it finishes
     /// while the window isn't focused; 0 turns these off.
     pub command_notify_after: u32,
+    /// Ask before closing a window that a program runs in.
+    pub confirm_close: bool,
     /// Open windows in the jotty already running, as `--single-instance`.
     pub single_instance: bool,
     /// Initial size in cells.
@@ -278,6 +280,7 @@ impl Default for WindowConfig {
             hide_pointer_while_typing: false,
             copy_notice: true,
             command_notify_after: 10,
+            confirm_close: true,
             single_instance: false,
             columns: 80,
             lines: 24,

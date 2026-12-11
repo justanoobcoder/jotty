@@ -90,9 +90,20 @@ startup_mode = "maximized"
 | `app_id` | `"jotty"` | Application ID, for your compositor's window rules. |
 | `renderer` | `"cpu"` | `"cpu"` or `"gpu"`; see [Renderer](#renderer). |
 | `hide_pointer_while_typing` | `false` | Hide the mouse pointer while you type, until it moves. |
+| `confirm_close` | `true` | Ask before closing a window that a program runs in; see [Closing a window](#closing-a-window). |
 
 Tiling compositors decide the window's size themselves, and may ignore
 `columns`, `lines` and `startup_mode`.
+
+### Closing a window
+
+Closing a window ends the program in it, so jotty asks first: Enter closes
+the window, Escape or Ctrl+C keeps it. It closes without asking when
+
+- the shell is waiting for a command, or
+- ditto, tmux, zellij or screen is running, whose sessions live on.
+
+With `confirm_close = false`, jotty never asks.
 
 ### Transparency
 
