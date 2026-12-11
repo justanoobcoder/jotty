@@ -365,6 +365,30 @@ const STATIC: &[(&str, &str, Kind, &str)] = {
             "Background of files marked for dragging; empty means palette blue.",
         ),
         (
+            "colors",
+            "search_foreground",
+            OptColor,
+            "Text of search matches; empty means the background color.",
+        ),
+        (
+            "colors",
+            "search_background",
+            OptColor,
+            "Background of search matches; empty means palette cyan.",
+        ),
+        (
+            "colors",
+            "search_current_foreground",
+            OptColor,
+            "Text of the current search match; empty means the background color.",
+        ),
+        (
+            "colors",
+            "search_current_background",
+            OptColor,
+            "Background of the current search match; empty means palette yellow.",
+        ),
+        (
             "url",
             "launcher",
             StrList,

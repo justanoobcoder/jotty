@@ -22,6 +22,7 @@ use crate::file_marks::FileMarks;
 use crate::font::{self, CellMetrics, Fonts, Style};
 use crate::hints::Hints;
 use crate::ime::Preedit;
+use crate::search::{Matched, Matches};
 use crate::selection::{Point, Selection};
 use crate::shape::{Shaped, ShapedGlyph};
 use crate::terminal::graphics::{self, PLACEHOLDER, PlaceholderCell};
@@ -186,6 +187,10 @@ pub enum Highlight {
     Selected,
     /// A file marked for dragging out.
     Marked,
+    /// A search match.
+    Match,
+    /// The match the search is at.
+    CurrentMatch,
 }
 
 /// The colors and opacity a frame is drawn with.
@@ -202,6 +207,14 @@ pub struct Theme {
     /// palette blue, the text to the default background.
     pub mark_foreground: Option<Rgb>,
     pub mark_background: Option<Rgb>,
+    /// Colors of search matches; the background defaults to palette cyan,
+    /// the text to the default background.
+    pub search_foreground: Option<Rgb>,
+    pub search_background: Option<Rgb>,
+    /// Colors of the match the search is at; the background defaults to
+    /// palette yellow, the text to the default background.
+    pub search_current_foreground: Option<Rgb>,
+    pub search_current_background: Option<Rgb>,
     pub palette: [Rgb; 16],
     pub bold_is_bright: bool,
     /// Opacity of the default background.
@@ -225,6 +238,10 @@ impl Theme {
             selection_background: config.colors.selection_background,
             mark_foreground: config.colors.mark_foreground,
             mark_background: config.colors.mark_background,
+            search_foreground: config.colors.search_foreground,
+            search_background: config.colors.search_background,
+            search_current_foreground: config.colors.search_current_foreground,
+            search_current_background: config.colors.search_current_background,
             palette: config.colors.palette(),
             bold_is_bright: config.terminal.bold_is_bright,
             opacity: config.window.opacity,
@@ -330,6 +347,16 @@ impl Theme {
                 // is blue itself (directories in `ls`).
                 fg = self.mark_foreground.unwrap_or(self.background);
                 bg = self.mark_background.unwrap_or_else(|| self.indexed(4));
+            }
+            Highlight::Match => {
+                fg = self.search_foreground.unwrap_or(self.background);
+                bg = self.search_background.unwrap_or_else(|| self.indexed(6));
+            }
+            Highlight::CurrentMatch => {
+                fg = self.search_current_foreground.unwrap_or(self.background);
+                bg = self
+                    .search_current_background
+                    .unwrap_or_else(|| self.indexed(3));
             }
         }
         if let Some(cursor) = block_cursor {
@@ -757,6 +784,8 @@ pub struct Frame<'frame> {
     pub mark: Option<Point>,
     /// Files marked for dragging out.
     pub file_marks: Option<&'frame FileMarks>,
+    /// The search matches in view, while searching.
+    pub matches: Option<&'frame Matches>,
     /// The vi mode cursor, drawn as a block instead of the terminal's.
     pub vi_cursor: Option<Point>,
     /// A short label drawn in the top-right corner, such as vi mode's.
@@ -853,10 +882,16 @@ pub fn build(
                 1.0
             };
             let point = Point { line, col: x };
-            let highlight = if frame.selection.is_some_and(|s| s.contains(point))
+            let matched = frame.matches.and_then(|m| m.at(point));
+            let highlight = if matched == Some(Matched::Current) {
+                // Over the selection, which holds the same match.
+                Highlight::CurrentMatch
+            } else if frame.selection.is_some_and(|s| s.contains(point))
                 || frame.mark == Some(point)
             {
                 Highlight::Selected
+            } else if matched == Some(Matched::Other) {
+                Highlight::Match
             } else if frame.file_marks.is_some_and(|m| m.at(point).is_some()) {
                 Highlight::Marked
             } else {
@@ -1573,6 +1608,7 @@ mod tests {
             link: None,
             mark: None,
             file_marks: None,
+            matches: None,
             vi_cursor: None,
             label: None,
             search: None,
@@ -2054,6 +2090,36 @@ mod tests {
         f.selection = Some(&selection);
         let batch = build_batch(&f, &t, METRICS, &mut FakeGlyphs::default());
         assert_eq!(quad_at(&batch, 1).1, t.foreground.to_f32());
+    }
+
+    #[test]
+    fn search_matches_have_their_own_colors() {
+        let mut term = Terminal::new(10, 1, 0);
+        term.feed(b"\x1b[?25labab");
+        let at = |col| Point { line: 0, col };
+        // The search is at the second match, which is also selected.
+        let matches = Matches::in_view(term.screen(), "b", Some((at(3), at(3))));
+        let mut selection = Selection::new(at(2));
+        selection.update(at(3));
+        let mut f = frame(term.screen());
+        f.matches = Some(&matches);
+        f.selection = Some(&selection);
+        let mut t = theme();
+        let backgrounds = |t: &Theme| {
+            let batch = build_batch(&f, t, METRICS, &mut FakeGlyphs::default());
+            [0, 1, 2].map(|i| quad_at(&batch, i).1)
+        };
+        let (other, selected, current) = (t.indexed(6), t.foreground, t.indexed(3));
+        assert_eq!(
+            backgrounds(&t),
+            [other, selected, current].map(|c| c.to_f32())
+        );
+        t.search_background = Some(Rgb::new(1, 2, 3));
+        t.search_current_background = Some(Rgb::new(4, 5, 6));
+        assert_eq!(
+            backgrounds(&t),
+            [Rgb::new(1, 2, 3), selected, Rgb::new(4, 5, 6)].map(|c| c.to_f32())
+        );
     }
 
     #[test]

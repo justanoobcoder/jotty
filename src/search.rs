@@ -83,29 +83,7 @@ fn find_until(
     inclusive: bool,
     stop: Option<isize>,
 ) -> Option<(Point, Point)> {
-    use unicode_normalization::UnicodeNormalization;
-    use unicode_width::UnicodeWidthChar;
-    if query.is_empty() {
-        return None;
-    }
-    let case_sensitive = query.chars().any(char::is_uppercase);
-    let fold = |c: char| {
-        if case_sensitive {
-            c
-        } else {
-            c.to_lowercase().next().unwrap_or(c)
-        }
-    };
-    // Composed, so that both forms of a letter with a mark match; marks that
-    // don't compose are ignored, as they are on screen.
-    let needle: Vec<char> = query
-        .nfc()
-        .filter(|c| c.width() != Some(0))
-        .map(fold)
-        .collect();
-    if needle.is_empty() {
-        return None;
-    }
+    let needle = Needle::new(query)?;
     let before = |p: Point| p < from || (inclusive && p == from);
     let after = |p: Point| p > from || (inclusive && p == from);
 
@@ -114,13 +92,7 @@ fn find_until(
     let mut line = from.line.clamp(top, bottom);
     loop {
         let text = LineText::new(screen, Point { line, col: 0 })?;
-        // One character per cell: the cluster's first one.
-        let hay: Vec<char> = (0..text.cells.len())
-            .map(|i| fold(cell_char(&text, i)))
-            .collect();
-        let mut matches = (0..=hay.len().saturating_sub(needle.len()))
-            .filter(|&i| hay[i..].starts_with(&needle))
-            .map(|i| (text.cells[i].point, text.cells[i + needle.len() - 1].point));
+        let mut matches = needle.matches(&text);
         let found = match direction {
             Direction::Older => matches.rfind(|m| before(m.0)),
             Direction::Newer => matches.find(|m| after(m.0)),
@@ -137,6 +109,120 @@ fn find_until(
             }
             _ => return None,
         };
+    }
+}
+
+/// A query, ready to be compared with the text of a line.
+struct Needle {
+    chars: Vec<char>,
+    case_sensitive: bool,
+}
+
+impl Needle {
+    /// `None` when the query has nothing to look for.
+    fn new(query: &str) -> Option<Needle> {
+        use unicode_normalization::UnicodeNormalization;
+        use unicode_width::UnicodeWidthChar;
+        let mut needle = Needle {
+            chars: Vec::new(),
+            case_sensitive: query.chars().any(char::is_uppercase),
+        };
+        // Composed, so that both forms of a letter with a mark match; marks
+        // that don't compose are ignored, as they are on screen.
+        needle.chars = query
+            .nfc()
+            .filter(|c| c.width() != Some(0))
+            .map(|c| needle.fold(c))
+            .collect();
+        (!needle.chars.is_empty()).then_some(needle)
+    }
+
+    fn fold(&self, c: char) -> char {
+        if self.case_sensitive {
+            c
+        } else {
+            c.to_lowercase().next().unwrap_or(c)
+        }
+    }
+
+    /// The first and last cell of each match in `text`, in order. They may
+    /// overlap.
+    fn matches(&self, text: &LineText) -> impl DoubleEndedIterator<Item = (Point, Point)> {
+        // One character per cell: the cluster's first one.
+        let hay: Vec<char> = (0..text.cells.len())
+            .map(|i| self.fold(cell_char(text, i)))
+            .collect();
+        (0..=hay.len().saturating_sub(self.chars.len()))
+            .filter(move |&i| hay[i..].starts_with(&self.chars))
+            .map(|i| {
+                let last = i + self.chars.len() - 1;
+                (text.cells[i].point, text.cells[last].point)
+            })
+    }
+}
+
+/// How a cell is part of the matches in view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matched {
+    /// In the match the search is at.
+    Current,
+    /// In another one.
+    Other,
+}
+
+/// The matches in view, to highlight.
+pub struct Matches {
+    /// The first and last cell of each, in order: as they all have as many
+    /// characters, both their starts and their ends only go forward.
+    all: Vec<(Point, Point)>,
+    current: Option<(Point, Point)>,
+}
+
+impl Matches {
+    /// Finds the matches of `query` in the rows of `screen` in view, the
+    /// search being at `current`. That one counts only where it still
+    /// matches: output may have changed its text.
+    #[must_use]
+    pub fn in_view(screen: &Screen, query: &str, current: Option<(Point, Point)>) -> Matches {
+        let mut all = Vec::new();
+        let rows = screen.rows() as isize;
+        let top = -(screen.display_offset() as isize);
+        let bottom = top + rows - 1;
+        if let Some(needle) = Needle::new(query) {
+            // A line can wrap over the whole history. Enough of it to find
+            // the matches that reach into view: each character takes at
+            // most a row.
+            let reach = rows + needle.chars.len() as isize;
+            let mut line = top;
+            while line <= bottom
+                && let Some(text) = LineText::around(screen, Point { line, col: 0 }, reach)
+            {
+                all.extend(
+                    needle
+                        .matches(&text)
+                        .filter(|(start, end)| end.line >= top && start.line <= bottom),
+                );
+                line = text.last + 1;
+            }
+        }
+        let current = current.filter(|m| all.binary_search(m).is_ok());
+        Matches { all, current }
+    }
+
+    /// Whether the cell at `point` is in a match, and which.
+    #[must_use]
+    pub fn at(&self, point: Point) -> Option<Matched> {
+        if self
+            .current
+            .is_some_and(|(start, end)| (start..=end).contains(&point))
+        {
+            return Some(Matched::Current);
+        }
+        // Of the matches that don't end before the cell, the first starts
+        // first.
+        let i = self.all.partition_point(|&(_, end)| end < point);
+        let &(start, _) = self.all.get(i)?;
+        (start <= point).then_some(Matched::Other)
     }
 }
 
@@ -266,6 +352,65 @@ mod tests {
         assert_eq!(m, (p(0, 6), p(1, 0)));
         let m = find_wrapping(s, "foo", m.0, Direction::Newer, /* inclusive= */ false).unwrap();
         assert_eq!(m, (p(-3, 2), p(-3, 4)));
+    }
+
+    /// The cells in view that match, as rows of `.` for none, `o` for a
+    /// match and `c` for the current one.
+    fn shown(screen: &Screen, query: &str, current: Option<(Point, Point)>) -> Vec<String> {
+        let matches = Matches::in_view(screen, query, current);
+        let offset = screen.display_offset() as isize;
+        (0..screen.rows() as isize)
+            .map(|row| {
+                (0..screen.cols())
+                    .map(|col| match matches.at(p(row - offset, col)) {
+                        None => '.',
+                        Some(Matched::Other) => 'o',
+                        Some(Matched::Current) => 'c',
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matches_in_view_are_marked() {
+        let mut t = terminal();
+        assert_eq!(
+            shown(t.screen(), "foo", None),
+            ["......oo", "o.......", "........"]
+        );
+        // Scrolled back: "a foo", "Foo b" and "xx".
+        t.screen_mut().scroll_display(isize::MAX);
+        let current = Some((p(-2, 0), p(-2, 2)));
+        assert_eq!(
+            shown(t.screen(), "foo", current),
+            ["..ooo...", "ccc.....", "........"]
+        );
+        assert_eq!(shown(t.screen(), "Foo", None)[0], "........");
+        for query in ["", "nope"] {
+            assert_eq!(shown(t.screen(), query, None), ["........"; 3]);
+        }
+    }
+
+    #[test]
+    fn a_match_that_starts_or_ends_out_of_view_is_marked_in_it() {
+        let mut t = Terminal::new(4, 2, 10);
+        t.feed(b"abcdefghijkl");
+        // History: "abcd"; screen: "efgh", "ijkl".
+        assert_eq!(shown(t.screen(), "cdef", None), ["oo..", "...."]);
+        assert_eq!(shown(t.screen(), "bcdefghij", None), ["oooo", "oo.."]);
+        t.screen_mut().scroll_display(1);
+        assert_eq!(shown(t.screen(), "ghij", None), ["....", "..oo"]);
+    }
+
+    #[test]
+    fn the_current_match_shows_over_those_it_overlaps() {
+        let mut t = Terminal::new(6, 1, 0);
+        t.feed(b"aaaa b");
+        let at = |col| Some((p(0, col), p(0, col + 1)));
+        assert_eq!(shown(t.screen(), "aa", at(1)), ["occo.."]);
+        // Text that no longer matches isn't the current match.
+        assert_eq!(shown(t.screen(), "aa", at(3)), ["oooo.."]);
     }
 
     #[test]
