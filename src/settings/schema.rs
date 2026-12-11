@@ -223,6 +223,12 @@ const STATIC: &[(&str, &str, Kind, &str)] = {
         ),
         (
             "window",
+            "confirm_close",
+            Bool,
+            "Ask before closing a window that a program is still running in.",
+        ),
+        (
+            "window",
             "single_instance",
             Bool,
             "Open windows in the jotty already running. Applies when jotty starts.",
