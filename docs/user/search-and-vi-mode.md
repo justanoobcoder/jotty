@@ -6,6 +6,10 @@ Press Ctrl+Shift+F and type to search the history, from the bottom up. The
 match is selected and scrolled into view. The search ignores case unless
 you type an uppercase letter.
 
+Every match on the screen is highlighted while you search, the current one
+in a color of its own. `colors.search_background` and
+`colors.search_current_background` set the colors.
+
 | Key | Does |
 | --- | --- |
 | Up, Ctrl+R | Previous (older) match |

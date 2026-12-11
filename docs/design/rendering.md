@@ -19,7 +19,8 @@ first use, places the bitmap in an atlas image (coverage for text, RGBA
 for color emoji), and hands it to the backend to store (a texture upload,
 or a copy into memory). Cells with a grapheme cluster ask for the whole
 cluster; continuation cells draw no glyph. The frame also carries the
-hovered link (underlined), the search bar, drawn over the bottom row, and
+hovered link (underlined), the search matches in view (found again for each
+frame, which looks only at the rows shown), the search bar, drawn over the bottom row, and
 three overlays drawn over the text: the labels of [hints](links-and-hints.md),
 the vi-mode label at the top right, and the dialog in the middle that asks
 before [closing](windows.md).

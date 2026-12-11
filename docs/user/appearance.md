@@ -62,6 +62,10 @@ Colors use `#rrggbb`.
 | `selection_background` | swapped colors | Background of selected text. |
 | `mark_foreground` | the background | Files marked for [dragging](links-and-files.md#dragging-files-out). |
 | `mark_background` | palette blue | Background of marked files. |
+| `search_foreground` | the background | [Search](search-and-vi-mode.md#search) matches. |
+| `search_background` | palette cyan | Background of search matches. |
+| `search_current_foreground` | the background | The current search match. |
+| `search_current_background` | palette yellow | Background of the current search match. |
 | `palette` | built in | The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan, white, then their bright variants. A shorter list changes only the first ones. |
 
 Programs such as Neovim may change colors while they run; `reset` brings
