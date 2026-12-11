@@ -765,6 +765,9 @@ pub struct Frame<'frame> {
     pub search: Option<&'frame str>,
     /// Hint labels, drawn over the start of their targets.
     pub hints: Option<&'frame Hints>,
+    /// The lines of a dialog, the first a title, drawn in a box in the
+    /// middle of the window over everything else.
+    pub dialog: Option<&'frame [String]>,
     /// A blinking cursor is in its off phase.
     pub cursor_blinked_off: bool,
     /// Blinking text (SGR 5 and 6) is in its off phase.
@@ -996,6 +999,9 @@ pub fn build(
     } else if let Some(preedit) = frame.preedit {
         draw_preedit(overlay, preedit, frame, theme, cursor_color, m, glyphs);
     }
+    if let Some(lines) = frame.dialog {
+        draw_dialog(overlay, lines, frame, theme, m, glyphs);
+    }
 
     // Images go in three layers by z-index: under the cell backgrounds,
     // under the text, and over it; in placement order within a z-index.
@@ -1082,6 +1088,66 @@ fn draw_label(
             batch.glyph(x(col), py, &glyph, theme.background);
         }
         col += w;
+    }
+}
+
+/// Draws a dialog's `lines`, the first in bold, centered in a box in the
+/// middle of the window. In a window too small for it, blank lines go
+/// first, and then what doesn't fit is cut off.
+fn draw_dialog(
+    batch: &mut Batch,
+    lines: &[String],
+    frame: &Frame,
+    theme: &Theme,
+    m: CellMetrics,
+    glyphs: &mut impl GlyphCache,
+) {
+    use unicode_width::UnicodeWidthChar;
+    let width = |text: &str| text.chars().filter_map(|c| c.width()).sum::<usize>();
+    let (cols, rows) = (frame.screen.cols(), frame.screen.rows());
+    // A blank row above and below, and two blank columns on each side.
+    let wanted = lines.len() + 2;
+    let roomy = rows >= wanted;
+    let box_cols = (lines.iter().map(|l| width(l)).max().unwrap_or(0) + 4).min(cols);
+    let shown = lines.iter().filter(|l| roomy || !l.is_empty());
+    let box_rows = if roomy {
+        wanted
+    } else {
+        shown.clone().count().min(rows)
+    };
+    let (left, top) = ((cols - box_cols) / 2, (rows - box_rows) / 2);
+
+    let (cw, ch) = (m.width as f32, m.height as f32);
+    let stroke = m.stroke as f32;
+    let x = |col: usize| frame.origin.0 as f32 + col as f32 * cw;
+    let y = |row: usize| frame.origin.1 as f32 + row as f32 * ch;
+    let (px, py) = (x(left), y(top));
+    let (w, h) = (box_cols as f32 * cw, box_rows as f32 * ch);
+    batch.rect(px, py, w, h, theme.background);
+    batch.rect(px, py, w, stroke, theme.foreground);
+    batch.rect(px, py + h - stroke, w, stroke, theme.foreground);
+    batch.rect(px, py, stroke, h, theme.foreground);
+    batch.rect(px + w - stroke, py, stroke, h, theme.foreground);
+
+    for (i, line) in shown.take(box_rows).enumerate() {
+        let style = if i == 0 { Style::Bold } else { Style::Regular };
+        let mut col = left + box_cols.saturating_sub(width(line)) / 2;
+        for c in line.chars() {
+            let w = c.width().unwrap_or(0);
+            if w == 0 {
+                continue;
+            }
+            if col + w > left + box_cols {
+                break;
+            }
+            if c != ' '
+                && let Some(glyph) = glyphs.glyph(c, style, w == 2)
+            {
+                let row = top + i + usize::from(roomy);
+                batch.glyph(x(col), y(row), &glyph, theme.foreground);
+            }
+            col += w;
+        }
     }
 }
 
@@ -1511,6 +1577,7 @@ mod tests {
             label: None,
             search: None,
             hints: None,
+            dialog: None,
             cursor_blinked_off: false,
             text_blinked_off: false,
         }
@@ -1907,6 +1974,56 @@ mod tests {
         assert_eq!(quad_at(&batch, n - 2).0, (x, 0.0));
         assert_eq!(quad_at(&batch, n - 2).1, t.indexed(3).to_f32());
         assert_eq!(quad_at(&batch, n - 1).1, t.background.to_f32());
+    }
+
+    /// A glyph drawn, its style and where.
+    type Drawn = (char, Style, (f32, f32));
+
+    /// What draws `lines` as a dialog on a blank screen of this size: the
+    /// rectangle of the box, as (x, y, width, height), and where each
+    /// glyph goes.
+    fn dialog(cols: usize, rows: usize, lines: &[&str]) -> ([f32; 4], Vec<Drawn>) {
+        let mut term = Terminal::new(cols, rows, 0);
+        term.feed(b"\x1b[?25l");
+        let lines: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+        let mut f = frame(term.screen());
+        f.dialog = Some(&lines);
+        let mut glyphs = FakeGlyphs::default();
+        let batch = build_batch(&f, &theme(), METRICS, &mut glyphs);
+        // The background and the four sides of the border come first.
+        assert_eq!(quad_at(&batch, 0).1, theme().background.to_f32());
+        assert_eq!(quad_at(&batch, 1).1, theme().foreground.to_f32());
+        let v = &batch.vertices;
+        let end = 4 * VERTEX_FLOATS;
+        let text = glyphs.0.iter().zip(5..);
+        (
+            [v[0], v[1], v[end] - v[0], v[end + 1] - v[1]],
+            text.map(|(&(c, style), i)| (c, style, quad_at(&batch, i).0))
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn dialogs_are_boxes_in_the_middle() {
+        let (rect, text) = dialog(20, 9, &["Hello?", "", "ab"]);
+        // 6 + 4 columns and 3 + 2 rows, of 10 by 20 pixels.
+        assert_eq!(rect, [50.0, 40.0, 100.0, 100.0]);
+        assert_eq!(text[0], ('H', Style::Bold, (70.0, 60.0)));
+        assert_eq!(text[6], ('a', Style::Regular, (90.0, 100.0)));
+        assert_eq!(text.len(), 8);
+    }
+
+    #[test]
+    fn dialogs_stay_inside_small_windows() {
+        // Too low for the blank rows.
+        let (rect, text) = dialog(20, 3, &["Hello?", "", "ab"]);
+        assert_eq!(rect, [50.0, 0.0, 100.0, 40.0]);
+        assert_eq!(text[6], ('a', Style::Regular, (90.0, 20.0)));
+        // Too small for the text.
+        let (rect, text) = dialog(2, 1, &["Hello?", "", "ab"]);
+        assert_eq!(rect, [0.0, 0.0, 20.0, 20.0]);
+        let drawn: Vec<char> = text.iter().map(|t| t.0).collect();
+        assert_eq!(drawn, ['H', 'e']);
     }
 
     #[test]

@@ -1715,6 +1715,7 @@ impl TermWindow {
                 }),
             search: search_bar.as_deref(),
             hints: self.hints.as_ref(),
+            dialog: None,
             cursor_blinked_off: self.cursor_blinked_off(),
             text_blinked_off: self.text_blinked_off(),
         };
