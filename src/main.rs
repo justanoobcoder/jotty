@@ -30,10 +30,22 @@ mod text;
 mod vi;
 mod watch;
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use cli::Parsed;
 use config::Config;
+
+/// The absolute path of `dir`, if it is a directory.
+fn directory(dir: &Path) -> Result<PathBuf, String> {
+    let error = |e| format!("cannot start in {}: {e}", dir.display());
+    let path = std::path::absolute(dir).map_err(error)?;
+    if std::fs::metadata(&path).map_err(error)?.is_dir() {
+        Ok(path)
+    } else {
+        Err(error(std::io::ErrorKind::NotADirectory.into()))
+    }
+}
 
 fn main() -> ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -55,6 +67,15 @@ fn main() -> ExitCode {
         }
     };
 
+    let working_directory = match options.working_directory.as_deref().map(directory) {
+        Some(Ok(dir)) => Some(dir),
+        Some(Err(e)) => {
+            eprintln!("jotty: {e}");
+            return ExitCode::FAILURE;
+        }
+        None => None,
+    };
+
     let config = match Config::load(options.config.as_deref()) {
         Ok(config) => config,
         // An explicitly requested config must work; a broken default one
@@ -72,7 +93,10 @@ fn main() -> ExitCode {
     let mut command = options.command;
     let mut server = None;
     if options.single_instance || config.window.single_instance {
-        match std::env::current_dir() {
+        match working_directory
+            .clone()
+            .map_or_else(std::env::current_dir, Ok)
+        {
             Ok(cwd) => {
                 let request = instance::Request {
                     cwd,
@@ -96,6 +120,7 @@ fn main() -> ExitCode {
 
     let spawn = app::Spawn {
         command,
+        cwd: working_directory,
         activation_token: std::env::var("XDG_ACTIVATION_TOKEN")
             .ok()
             .filter(|t| !t.is_empty()),

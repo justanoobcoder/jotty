@@ -14,6 +14,8 @@ Options:
   -c, --config PATH    Use this config file instead of the default
                        ($XDG_CONFIG_HOME/jotty/config.toml); the
                        overrides still apply over it
+  -D, --working-directory DIR
+                       Start in DIR instead of the current directory
   -e, --command CMD..  Run CMD with its arguments instead of the shell
       --single-instance
                        Open the window in the jotty already running for
@@ -34,6 +36,8 @@ Config commands (overrides in $XDG_STATE_HOME/jotty/overrides.toml):
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub config: Option<PathBuf>,
+    /// The directory to start in instead of the current one.
+    pub working_directory: Option<PathBuf>,
     /// Program and arguments to run instead of the shell.
     pub command: Option<Vec<OsString>>,
     /// Hand the window over to the jotty already running.
@@ -90,19 +94,46 @@ fn parse_config_command(args: impl Iterator<Item = OsString>) -> Result<ConfigCo
     }
 }
 
+/// An argument's name, and the value that a long option may carry after a
+/// `=`.
+fn split_value(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
+    let bytes = arg.as_bytes();
+    match bytes.iter().position(|&b| b == b'=') {
+        Some(i) if bytes.starts_with(b"--") => (
+            OsStr::from_bytes(&bytes[..i]),
+            Some(OsStr::from_bytes(&bytes[i + 1..])),
+        ),
+        _ => (arg, None),
+    }
+}
+
 /// Parses the arguments, which needn't be UTF-8: paths and commands are
 /// passed on as they are.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
     let mut options = Options::default();
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        let (name, inline) = split_value(&arg);
+        // The options that take a value, after a `=` or as the next argument.
+        let mut value = |missing: &str| match inline {
+            Some(value) => Ok(value.to_os_string()),
+            None => args.next().ok_or(missing.to_owned()),
+        };
+        match name.as_bytes() {
+            b"-c" | b"--config" => {
+                options.config = Some(value("--config needs a path")?.into());
+                continue;
+            }
+            b"-D" | b"--working-directory" => {
+                let dir = value("--working-directory needs a directory")?;
+                options.working_directory = Some(dir.into());
+                continue;
+            }
+            _ => {}
+        }
         match arg.as_bytes() {
             b"-h" | b"--help" => return Ok(Parsed::Help),
             b"-V" | b"--version" => return Ok(Parsed::Version),
-            b"-c" | b"--config" => {
-                let path = args.next().ok_or("--config needs a path")?;
-                options.config = Some(path.into());
-            }
             b"--single-instance" => options.single_instance = true,
             b"config" => {
                 let command = parse_config_command(args)?;
@@ -115,13 +146,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String>
                 }
                 options.command = Some(command);
             }
-            _ => {
-                if let Some(path) = arg.as_bytes().strip_prefix(b"--config=") {
-                    options.config = Some(OsStr::from_bytes(path).into());
-                } else {
-                    return Err(format!("unknown argument {arg:?}"));
-                }
-            }
+            _ => return Err(format!("unknown argument {arg:?}")),
         }
     }
     Ok(Parsed::Run(options))
@@ -167,6 +192,39 @@ mod tests {
             matches!(run(&["--config=/a"]), Ok(Parsed::Run(o)) if o.config == Some("/a".into()))
         );
         assert!(run(&["--config"]).is_err());
+    }
+
+    #[test]
+    fn working_directory() {
+        for args in [
+            &["-D", "/tmp"][..],
+            &["--working-directory", "/tmp"],
+            &["--working-directory=/tmp"],
+        ] {
+            let Ok(Parsed::Run(options)) = run(args) else {
+                panic!("{args:?}")
+            };
+            assert_eq!(options.working_directory, Some("/tmp".into()));
+        }
+        assert!(run(&["-D"]).is_err());
+        // After -e, it is the program's.
+        let Ok(Parsed::Run(options)) = run(&["-e", "foot", "-D", "/tmp"]) else {
+            panic!()
+        };
+        assert_eq!(options.working_directory, None);
+        assert_eq!(options.command.unwrap(), ["foot", "-D", "/tmp"]);
+    }
+
+    #[test]
+    fn only_long_options_that_take_a_value_take_one_after_an_equals_sign() {
+        for arg in ["-D=/tmp", "--help=x", "--single-instance=x", "--bogus=x"] {
+            assert!(run(&[arg]).is_err(), "{arg}");
+        }
+        // The value may hold a `=`.
+        let Ok(Parsed::Run(options)) = run(&["--config=/a=b"]) else {
+            panic!()
+        };
+        assert_eq!(options.config, Some("/a=b".into()));
     }
 
     #[test]
