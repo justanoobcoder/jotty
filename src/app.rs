@@ -601,6 +601,9 @@ struct TermWindow {
     runs_command: bool,
     /// The dialog that asks whether to close the window, while it is up.
     close_dialog: Option<Vec<String>>,
+    /// The key that took the dialog down, until another is pressed: its
+    /// repeats, if it is held, aren't for the program.
+    dialog_key: Option<u32>,
     /// The cursor last set over the decorations frame, to set it only
     /// when it changes.
     frame_cursor: Option<CursorIcon>,
@@ -998,6 +1001,7 @@ impl TermWindow {
             notice_timer: false,
             runs_command,
             close_dialog: None,
+            dialog_key: None,
             frame_cursor: None,
             last_click: None,
             ctrl_press: None,
@@ -1791,7 +1795,17 @@ impl TermWindow {
     fn handle_key(&mut self, shared: &mut Shared, event: KeyEvent, action: KeyAction) {
         self.restart_blink();
         if self.close_dialog.is_some() {
-            return self.close_dialog_key(shared, &event, action);
+            // Repeats are of a key held since before the dialog came up, or
+            // of one it ignored.
+            if action == KeyAction::Press {
+                self.close_dialog_key(shared, &event);
+            }
+            return;
+        }
+        if action == KeyAction::Press {
+            self.dialog_key = None;
+        } else if self.dialog_key == Some(event.raw_code) {
+            return;
         }
         if self.hints.is_some() {
             return self.hints_key(shared, &event);
@@ -1872,17 +1886,17 @@ impl TermWindow {
 
     /// A key while the dialog asks whether to close the window: Enter
     /// closes it, Escape or Ctrl+C doesn't. No key reaches the program.
-    fn close_dialog_key(&mut self, shared: &Shared, event: &KeyEvent, action: KeyAction) {
+    fn close_dialog_key(&mut self, shared: &Shared, event: &KeyEvent) {
         // Ctrl+C by the Latin letter, whatever the layout.
         let latin = shared
             .latin_keysym(event.raw_code)
             .or_else(|| shared.base_keysym(event.raw_code));
         let ctrl_c = shared.modifiers.ctrl && latin == Some(Keysym::c);
         match event.keysym {
-            // Not one held since before the dialog came up.
-            Keysym::Return | Keysym::KP_Enter if action == KeyAction::Press => self.exit = true,
+            Keysym::Return | Keysym::KP_Enter => self.exit = true,
             keysym if keysym == Keysym::Escape || ctrl_c => {
                 self.close_dialog = None;
+                self.dialog_key = Some(event.raw_code);
                 self.request_redraw();
             }
             _ => {}

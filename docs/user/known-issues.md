@@ -239,7 +239,10 @@ nothing surprises you.
   background (`make &`) and loops made of the shell's own commands without
   asking. A multiplexer is known by its program's name, so one started by
   a script is asked about. A shell started in another (`bash` in fish), or
-  with `jotty -e fish`, is asked about even at its prompt.
+  with `jotty -e fish`, is asked about even at its prompt, and a program
+  that replaced the shell (`exec nvim`) isn't. Text or files dropped on the
+  window while it asks still reach the program. If the program ends
+  meanwhile, the question stays until it is answered.
 - `--single-instance` leaves its lock file in `$XDG_RUNTIME_DIR` (removing
   it would race with a jotty starting at the same time), and a jotty that
   starts while the serving one is stalled waits 5 seconds for its answer
