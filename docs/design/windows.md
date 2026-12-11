@@ -61,6 +61,17 @@ re-rasterizes the font at `size × 96/72 × scale` pixels per em, resizes
 the EGL window (or drops the shared-memory buffers of the old size), and
 reports the new grid size to the child with `TIOCSWINSZ`.
 
+**Closing.** When the compositor or the frame's button asks to close the
+window, `TermWindow::request_close` looks at the pty's foreground process
+group (`Pty::foreground`). With `window.confirm_close`, a dialog asks first
+when that group isn't the shell's, or when the window runs a command
+instead of a shell, unless the program is a multiplexer (known by the name
+in its `argv[0]`). The dialog is drawn by the renderer in the middle of the window,
+not as a Wayland window, which couldn't choose its place. While it is up,
+keys, input method text, clicks and the wheel go no further than it. A
+second request doesn't close the window, because the compositor's key
+binding may repeat. A child that hangs up closes the window without asking.
+
 When the bell rings while the window is unfocused and `window.bell_urgent`
 is set, jotty requests an `xdg-activation` token without an input serial
 and activates its own surface with it; compositors show such a request as

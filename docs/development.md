@@ -175,11 +175,11 @@ The tests don't need a compositor, GPU or display:
 | `terminal/graphics.rs` | Kitty graphics commands: transmission in chunks, placement, deletion, queries and replies, count and size limits, which images decode on the event loop, refused files, placeholder cells |
 | `terminal/sixel.rs` | Sixel decoding: bands, repeats, colors (RGB and HLS), raster attributes, the pixel aspect ratio, and the canvas and budget limits |
 | `terminal/grid.rs` | Scrolling, history bounds, resize |
-| `pty.rs` | Spawning `/bin/sh`, environment, window size, resize, input, line editing of UTF-8 characters, controlling terminal, exit status, password-input detection, dropping replies a program doesn't read |
+| `pty.rs` | Spawning `/bin/sh`, environment, window size, resize, input, line editing of UTF-8 characters, controlling terminal, exit status, password-input detection, the program in the foreground, dropping replies a program doesn't read |
 | `pty_reader.rs` | Handing over all output and the hang-up, waking the window once per interval while output streams, stopping when dropped |
 | `input.rs` | Key encoding in all modes, shortcuts, paste encoding |
 | `ime.rs` | Surrounding text from rows (including wide and multibyte characters), byte limits, delete-to-keys, event ordering |
-| `renderer/mod.rs` | Color resolution and program color overrides, cursor styles, decorations, selection and preedit drawing, clusters, splitting rows into words and drawing their shaped glyphs, through a fake glyph cache |
+| `renderer/mod.rs` | Color resolution and program color overrides, cursor styles, decorations, selection and preedit drawing, dialogs, clusters, splitting rows into words and drawing their shaped glyphs, through a fake glyph cache |
 | `renderer/atlas.rs` | Packing without overlap |
 | `renderer/software.rs` | Pixel output of the CPU renderer: fills, translucency, glyph coverage, color glyphs, clipping, partial repaints and damage bands |
 | `font.rs` | Cell metrics, box drawing, mark overlays, and loading the system monospace font (skipped when no fonts are installed, as in the Nix sandbox); ligatures, Arabic joining and mark positioning with JetBrains Mono and Noto Sans Arabic (each skipped without the font) |

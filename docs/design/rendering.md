@@ -20,8 +20,9 @@ for color emoji), and hands it to the backend to store (a texture upload,
 or a copy into memory). Cells with a grapheme cluster ask for the whole
 cluster; continuation cells draw no glyph. The frame also carries the
 hovered link (underlined), the search bar, drawn over the bottom row, and
-two overlays drawn over the text: the labels of [hints](links-and-hints.md)
-and the vi-mode label at the top right.
+three overlays drawn over the text: the labels of [hints](links-and-hints.md),
+the vi-mode label at the top right, and the dialog in the middle that asks
+before [closing](windows.md).
 
 Images become quads too (mode 3), with the image's uid recorded in
 `Batch::images`. By z-index they go under the cell backgrounds (below
