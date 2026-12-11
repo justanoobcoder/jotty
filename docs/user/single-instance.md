@@ -19,7 +19,8 @@ single_instance = true
 
 A window opened this way still starts in the directory and environment it
 was launched from, so a jotty started from a `nix develop` shell runs in
-that environment.
+that environment. The [options for one
+window](appearance.md#options-for-one-window) work too.
 
 Each config file given with `-c` has its own instance: `jotty -c
 other.toml --single-instance` doesn't join the default one. The instance

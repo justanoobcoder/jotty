@@ -26,6 +26,9 @@ cursor_blink = true
 
 Programs such as Neovim may change the cursor shape while they run.
 
+`jotty --working-directory DIR` starts in another directory; see
+[Options for one window](appearance.md#options-for-one-window).
+
 ## `TERM` and terminfo
 
 jotty sets `TERM=jotty` when its terminfo entry is installed, which every

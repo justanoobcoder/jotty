@@ -257,6 +257,9 @@ nothing surprises you.
   shell since then (or by `nix develop` in it) are missing. Windows handed
   over by `--single-instance` do get the environment of the command that
   asked.
+- `--app-id` and `--title` apply to one window: those opened from it
+  (Ctrl+Shift+N, the editor) take the config's. Its notifications carry the
+  config's `window.app_id` too, so that they keep their icon.
 - The notification limit (a burst of 4, then one every 2 seconds) counts
   the notifications of all windows of a process together. Updates of a
   notification (OSC 99 with the same identifier) count too.

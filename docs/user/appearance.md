@@ -95,6 +95,23 @@ startup_mode = "maximized"
 Tiling compositors decide the window's size themselves, and may ignore
 `columns`, `lines` and `startup_mode`.
 
+### Options for one window
+
+These command-line options apply only to the window they open:
+
+| Option | Does |
+| --- | --- |
+| `-a`, `--app-id ID` | Use this application ID instead of `app_id`, for a window rule of its own. |
+| `-T`, `--title TITLE` | Give the window this title. Unlike with `title`, programs can't change it. |
+| `-D`, `--working-directory DIR` | Start in this directory. |
+
+For example, to open `btop` in a window that a rule for the application ID
+`float` can make floating:
+
+```sh
+jotty --app-id float --title Monitor -e btop
+```
+
 ### Closing a window
 
 Closing a window ends the program in it, so jotty asks first: Enter closes

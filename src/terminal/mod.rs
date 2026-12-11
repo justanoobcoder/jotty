@@ -774,8 +774,9 @@ const MAX_PENDING_NOTIFICATIONS: usize = 4;
 const MAX_PENDING_REQUESTS: usize = 32;
 /// Characters kept of a notification's title and body.
 const MAX_NOTIFICATION_TEXT: usize = 1024;
-/// Characters kept of a window title (OSC 0/2).
-const MAX_TITLE_CHARS: usize = 256;
+/// Characters kept of a window title (OSC 0/2). Wayland messages are
+/// limited to 4096 bytes; a longer title would get jotty disconnected.
+pub const MAX_TITLE_CHARS: usize = 256;
 
 /// A command line as a notification shows it: on one line, without
 /// control characters, and not too long.
@@ -808,7 +809,8 @@ fn palette_index(text: &[u8]) -> Option<u8> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-fn truncate(mut s: String, max_chars: usize) -> String {
+/// The first `max_chars` characters of `s`.
+pub fn truncate(mut s: String, max_chars: usize) -> String {
     if let Some((i, _)) = s.char_indices().nth(max_chars) {
         s.truncate(i);
     }
@@ -1222,12 +1224,6 @@ impl Screen {
     #[must_use]
     pub fn synchronized_updates(&self) -> u64 {
         self.synchronized_updates
-    }
-
-    /// The title a program set (OSC 0/2), if any.
-    #[must_use]
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
     }
 
     /// Whether the bell rang since the last call.
@@ -3588,8 +3584,6 @@ impl Perform for Screen {
             }
             [b"0" | b"2", rest @ ..] => {
                 let title = rejoin(rest).into_owned();
-                // Wayland messages are limited to 4096 bytes; a longer
-                // title would get the window disconnected.
                 self.title = Some(truncate(title, MAX_TITLE_CHARS));
                 self.title_changed = true;
             }
