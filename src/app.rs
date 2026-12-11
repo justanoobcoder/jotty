@@ -104,7 +104,7 @@ use crate::instance::{self, Client, DecodeError, Received, Reply, Server};
 use crate::keybinds::{Action, Wheel};
 use crate::links::{self, Detector, Link};
 use crate::notify::{self, Bus, RateLimit};
-use crate::pty::{Pty, WindowSize};
+use crate::pty::{Foreground, Pty, WindowSize};
 use crate::pty_reader::PtyReader;
 use crate::renderer::{self, Frame, Renderer, Theme, gl, software};
 use crate::search::{self, Direction};
@@ -597,6 +597,10 @@ struct TermWindow {
     notice: Option<(String, Instant)>,
     /// Whether the timer that takes the notice down runs.
     notice_timer: bool,
+    /// Runs a command given to jotty rather than the shell.
+    runs_command: bool,
+    /// The dialog that asks whether to close the window, while it is up.
+    close_dialog: Option<Vec<String>>,
     /// The cursor last set over the decorations frame, to set it only
     /// when it changes.
     frame_cursor: Option<CursorIcon>,
@@ -872,6 +876,7 @@ impl TermWindow {
             )?)),
         };
 
+        let runs_command = spawn.command.is_some();
         let (program, args) = match spawn.command {
             Some(command) => {
                 let mut command = command.into_iter();
@@ -991,6 +996,8 @@ impl TermWindow {
             blink_timer: false,
             notice: None,
             notice_timer: false,
+            runs_command,
+            close_dialog: None,
             frame_cursor: None,
             last_click: None,
             ctrl_press: None,
@@ -1267,7 +1274,7 @@ impl TermWindow {
             return;
         };
         match action {
-            FrameAction::Close => self.exit = true,
+            FrameAction::Close => self.request_close(),
             FrameAction::Minimize => self.window.set_minimized(),
             FrameAction::Maximize => self.window.set_maximized(),
             FrameAction::UnMaximize => self.window.unset_maximized(),
@@ -1715,7 +1722,7 @@ impl TermWindow {
                 }),
             search: search_bar.as_deref(),
             hints: self.hints.as_ref(),
-            dialog: None,
+            dialog: self.close_dialog.as_deref(),
             cursor_blinked_off: self.cursor_blinked_off(),
             text_blinked_off: self.text_blinked_off(),
         };
@@ -1783,6 +1790,9 @@ impl TermWindow {
 
     fn handle_key(&mut self, shared: &mut Shared, event: KeyEvent, action: KeyAction) {
         self.restart_blink();
+        if self.close_dialog.is_some() {
+            return self.close_dialog_key(shared, &event, action);
+        }
         if self.hints.is_some() {
             return self.hints_key(shared, &event);
         }
@@ -1832,6 +1842,50 @@ impl TermWindow {
             }
             self.scroll_to_bottom();
             self.send(&bytes);
+        }
+    }
+
+    /// Closes the window, as the user asked, or asks first if a program
+    /// would be ended by that. Asking again while the dialog is up doesn't
+    /// close it: the key that closes windows may repeat.
+    fn request_close(&mut self) {
+        let foreground = self
+            .config
+            .window
+            .confirm_close
+            .then(|| self.pty.foreground())
+            .flatten();
+        match foreground {
+            Some(program) if ends_program(&program, self.runs_command) => {
+                let name = program.name.as_deref().unwrap_or("A program");
+                self.close_dialog = Some(vec![
+                    "Close this window?".into(),
+                    format!("{name} is still running."),
+                    String::new(),
+                    "Enter: close  Escape: cancel".into(),
+                ]);
+                self.request_redraw();
+            }
+            _ => self.exit = true,
+        }
+    }
+
+    /// A key while the dialog asks whether to close the window: Enter
+    /// closes it, Escape or Ctrl+C doesn't. No key reaches the program.
+    fn close_dialog_key(&mut self, shared: &Shared, event: &KeyEvent, action: KeyAction) {
+        // Ctrl+C by the Latin letter, whatever the layout.
+        let latin = shared
+            .latin_keysym(event.raw_code)
+            .or_else(|| shared.base_keysym(event.raw_code));
+        let ctrl_c = shared.modifiers.ctrl && latin == Some(Keysym::c);
+        match event.keysym {
+            // Not one held since before the dialog came up.
+            Keysym::Return | Keysym::KP_Enter if action == KeyAction::Press => self.exit = true,
+            keysym if keysym == Keysym::Escape || ctrl_c => {
+                self.close_dialog = None;
+                self.request_redraw();
+            }
+            _ => {}
         }
     }
 
@@ -3742,16 +3796,18 @@ impl TermWindow {
                 after_length,
             } => self.ime.set_delete(before_length, after_length),
             Event::Done { .. } => {
-                if let Some(search) = &mut self.search {
+                if let Some(search) = &mut self.search
+                    && self.close_dialog.is_none()
+                {
                     // The query is the text being edited, not the screen.
                     self.ime.done_into(&mut search.query);
                     let direction = search.direction;
                     self.search_step(direction, /* inclusive= */ true);
                 } else {
                     let bytes = self.ime.done();
-                    if self.vi.is_some() || self.hints.is_some() {
-                        // Vi mode and hints take keys, not text, and the
-                        // program isn't the one being typed to.
+                    if self.vi.is_some() || self.hints.is_some() || self.close_dialog.is_some() {
+                        // Vi mode, hints and the dialog take keys, not text,
+                        // and the program isn't the one being typed to.
                     } else if !bytes.is_empty() {
                         // Text from an input method is typing too.
                         self.hide_pointer(shared);
@@ -3801,8 +3857,9 @@ impl TermWindow {
         // A password prompt (echo off) tells the input method to pass keys
         // through as typed. Inside a multiplexer the pty is in raw mode, so
         // the multiplexer reports its pane's prompt (OSC 7700;password).
-        // The search bar and vi mode take keys themselves, so they never are.
-        let own_input = self.search.is_some() || self.vi.is_some();
+        // The search bar, vi mode and the dialog take keys themselves, so they
+        // never are.
+        let own_input = self.search.is_some() || self.vi.is_some() || self.close_dialog.is_some();
         let content = Content::new(
             self.pty.password_input() || screen.password_prompt(),
             own_input,
@@ -4689,7 +4746,7 @@ impl OutputHandler for App {
 impl WindowHandler for App {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
         if let Some((_, window)) = self.split_by_surface(window.wl_surface()) {
-            window.exit = true;
+            window.request_close();
         }
     }
 
@@ -5116,6 +5173,11 @@ impl TermWindow {
                 let held = self.held_buttons.last().copied();
                 self.report_mouse(shared, MouseAction::Motion(held), event.position);
             }
+            // The dialog is in front of everything that takes clicks.
+            PointerEventKind::Press { serial, .. } if self.close_dialog.is_some() => {
+                shared.last_serial = *serial;
+            }
+            PointerEventKind::Axis { .. } if self.close_dialog.is_some() => {}
             PointerEventKind::Press { button, serial, .. }
                 if self.reporting_mouse(shared) && mouse_button(*button).is_some() =>
             {
@@ -5991,6 +6053,17 @@ impl ProvidesRegistryState for App {
 delegate_registry!(App);
 delegate_dispatch2!(App);
 
+/// Programs that live on when the terminal they run in closes.
+const MULTIPLEXERS: [&str; 4] = ["ditto", "screen", "tmux", "zellij"];
+
+/// Whether closing a window ends a program worth asking about first. A
+/// shell that waits for a command isn't, nor is a multiplexer.
+/// `runs_command` says that the pty's child isn't a shell.
+fn ends_program(foreground: &Foreground, runs_command: bool) -> bool {
+    let multiplexer = |name: &str| MULTIPLEXERS.contains(&name);
+    (runs_command || !foreground.is_child) && !foreground.name.as_deref().is_some_and(multiplexer)
+}
+
 /// What a notice says about copying `text`: its lines when there are
 /// several, else its characters.
 fn copied_notice(text: &str) -> String {
@@ -6033,6 +6106,23 @@ mod tests {
             found,
             Some(Some((Point { line: 0, col: 1 }, Point { line: 0, col: 1 })))
         );
+    }
+
+    #[test]
+    fn closing_asks_about_programs_it_would_end() {
+        let ends = |is_child, name: Option<&str>, runs_command| {
+            let name = name.map(Into::into);
+            ends_program(&Foreground { is_child, name }, runs_command)
+        };
+        // The shell, and what runs in it.
+        assert!(!ends(true, Some("fish"), false));
+        assert!(ends(false, Some("make"), false));
+        assert!(ends(false, None, false));
+        assert!(!ends(false, Some("ditto"), false));
+        // A window that runs a command.
+        assert!(ends(true, Some("nvim"), true));
+        assert!(ends(false, Some("nvim"), true));
+        assert!(!ends(true, Some("tmux"), true));
     }
 
     #[test]

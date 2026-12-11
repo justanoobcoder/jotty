@@ -79,6 +79,8 @@ fn set_iutf8(fd: BorrowedFd<'_>) -> io::Result<()> {
 
 /// How much queued input leaves no room for more terminal replies.
 const MAX_QUEUED_RESPONSES: usize = 1 << 20;
+/// The most of a program's name that is kept.
+const MAX_NAME_CHARS: usize = 30;
 
 impl Pty {
     /// Spawns `program` with `args` on a new pseudo-terminal, in `cwd` (or
@@ -274,6 +276,19 @@ impl Pty {
             .or_else(|| cwd(self.child.id()))
     }
 
+    /// What runs in the foreground: the child, usually a shell, or what it
+    /// started. `None` if nothing does.
+    #[must_use]
+    pub fn foreground(&self) -> Option<Foreground> {
+        // SAFETY: tcgetpgrp only reads the terminal's foreground group.
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        let group = u32::try_from(group).ok().filter(|&g| g > 0)?;
+        Some(Foreground {
+            is_child: group == self.child.id(),
+            name: program_name(group),
+        })
+    }
+
     /// Whether the program is reading a password: echo is off while the
     /// terminal still edits lines, as `sudo`, `passwd` and `ssh` set it.
     /// Full-screen programs (and multiplexers such as zellij) turn off line
@@ -326,6 +341,31 @@ impl Drop for Pty {
             log::debug!("cannot reap the child: {e}");
         }
     }
+}
+
+/// The program in the foreground of a pty; see [`Pty::foreground`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreground {
+    /// It is the pty's own child, not something that child started.
+    pub is_child: bool,
+    /// Its name, if it can be told.
+    pub name: Option<String>,
+}
+
+/// The name process `pid` was started by. Its `comm` isn't used: that of a
+/// program wrapped by Nix is `.name-wrapped`.
+fn program_name(pid: u32) -> Option<String> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let program = cmdline.split(|&b| b == 0).next()?;
+    let name = String::from_utf8_lossy(program.rsplit(|&b| b == b'/').next()?);
+    // A login shell's starts with `-`.
+    let name: String = name
+        .trim_start_matches('-')
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+    (!name.is_empty()).then_some(name)
 }
 
 /// The program to run when none is given: `$SHELL`, then `/bin/sh`.
@@ -486,6 +526,29 @@ mod tests {
         let mut pty = sh("stty raw -echo; echo ready; read _");
         wait_for(&mut pty, "ready");
         assert!(!pty.password_input());
+    }
+
+    #[test]
+    fn foreground_is_the_child_or_what_it_started() {
+        let mut pty = sh("echo ready; read _");
+        wait_for(&mut pty, "ready");
+        let foreground = pty.foreground().unwrap();
+        assert!(foreground.is_child);
+        assert_eq!(foreground.name.as_deref(), Some("sh"));
+
+        // With job control, a command gets a process group of its own.
+        let mut pty = sh("set -m; sh -c 'echo ready; exec sleep 10'; :");
+        wait_for(&mut pty, "ready");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let foreground = pty.foreground().unwrap();
+            assert!(!foreground.is_child);
+            if foreground.name.as_deref() == Some("sleep") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{foreground:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
