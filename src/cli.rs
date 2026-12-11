@@ -14,6 +14,10 @@ Options:
   -c, --config PATH    Use this config file instead of the default
                        ($XDG_CONFIG_HOME/jotty/config.toml); the
                        overrides still apply over it
+  -a, --app-id ID      Use this application ID for the window instead of
+                       window.app_id
+  -T, --title TITLE    Give the window this title, which programs can't
+                       change
   -D, --working-directory DIR
                        Start in DIR instead of the current directory
   -e, --command CMD..  Run CMD with its arguments instead of the shell
@@ -36,6 +40,10 @@ Config commands (overrides in $XDG_STATE_HOME/jotty/overrides.toml):
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
     pub config: Option<PathBuf>,
+    /// The window's application ID instead of the config's.
+    pub app_id: Option<String>,
+    /// The window's title, whatever the program sets.
+    pub title: Option<String>,
     /// The directory to start in instead of the current one.
     pub working_directory: Option<PathBuf>,
     /// Program and arguments to run instead of the shell.
@@ -107,6 +115,15 @@ fn split_value(arg: &OsStr) -> (&OsStr, Option<&OsStr>) {
     }
 }
 
+/// The value of an option that takes text; `None` if it is empty, which
+/// means the default.
+fn text(option: &str, value: OsString) -> Result<Option<String>, String> {
+    let value = value
+        .into_string()
+        .map_err(|value| format!("the value of {option} isn't UTF-8: {value:?}"))?;
+    Ok(Some(value).filter(|v| !v.is_empty()))
+}
+
 /// Parses the arguments, which needn't be UTF-8: paths and commands are
 /// passed on as they are.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String> {
@@ -122,6 +139,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Parsed, String>
         match name.as_bytes() {
             b"-c" | b"--config" => {
                 options.config = Some(value("--config needs a path")?.into());
+                continue;
+            }
+            b"-a" | b"--app-id" => {
+                options.app_id = text("--app-id", value("--app-id needs an ID")?)?;
+                continue;
+            }
+            b"-T" | b"--title" => {
+                options.title = text("--title", value("--title needs a title")?)?;
                 continue;
             }
             b"-D" | b"--working-directory" => {
@@ -192,6 +217,30 @@ mod tests {
             matches!(run(&["--config=/a"]), Ok(Parsed::Run(o)) if o.config == Some("/a".into()))
         );
         assert!(run(&["--config"]).is_err());
+    }
+
+    #[test]
+    fn app_id_and_title() {
+        for args in [
+            &["-a", "float", "-T", "A title"][..],
+            &["--app-id", "float", "--title", "A title"],
+            &["--app-id=float", "--title=A title"],
+        ] {
+            let Ok(Parsed::Run(options)) = run(args) else {
+                panic!("{args:?}")
+            };
+            assert_eq!(options.app_id.as_deref(), Some("float"));
+            assert_eq!(options.title.as_deref(), Some("A title"));
+        }
+        // Empty ones mean the config's.
+        assert_eq!(
+            run(&["--app-id=", "-T", ""]),
+            Ok(Parsed::Run(Options::default()))
+        );
+        assert!(run(&["--app-id"]).is_err());
+        assert!(run(&["--title"]).is_err());
+        let latin1 = OsStr::from_bytes(b"caf\xe9").to_os_string();
+        assert!(parse(["--title".into(), latin1]).is_err());
     }
 
     #[test]

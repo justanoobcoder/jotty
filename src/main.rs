@@ -102,6 +102,8 @@ fn main() -> ExitCode {
                     cwd,
                     env: std::env::vars_os().collect(),
                     command,
+                    app_id: options.app_id.clone(),
+                    title: options.title.clone(),
                 };
                 match instance::start(options.config.as_deref(), &request) {
                     instance::Start::HandedOver => return ExitCode::SUCCESS,
@@ -121,6 +123,8 @@ fn main() -> ExitCode {
     let spawn = app::Spawn {
         command,
         cwd: working_directory,
+        app_id: options.app_id,
+        title: options.title,
         activation_token: std::env::var("XDG_ACTIVATION_TOKEN")
             .ok()
             .filter(|t| !t.is_empty()),

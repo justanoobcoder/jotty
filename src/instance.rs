@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// Bumped whenever the request format changes, so that a jotty of another
 /// version opens a window of its own instead of misreading the request.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAGIC: &[u8; 4] = b"JOTY";
 /// Magic, version and body length.
 const HEADER_LEN: usize = 12;
@@ -39,6 +39,10 @@ pub struct Request {
     pub env: Vec<(OsString, OsString)>,
     /// Program and arguments to run instead of the shell.
     pub command: Option<Vec<OsString>>,
+    /// The window's application ID instead of the config's.
+    pub app_id: Option<String>,
+    /// The window's title, whatever the program sets.
+    pub title: Option<String>,
 }
 
 impl Request {
@@ -60,6 +64,15 @@ impl Request {
                 body.u32(command.len() as u32);
                 for arg in command {
                     body.bytes(arg.as_bytes());
+                }
+            }
+        }
+        for text in [&self.app_id, &self.title] {
+            match text {
+                None => body.u32(0),
+                Some(text) => {
+                    body.u32(1);
+                    body.bytes(text.as_bytes());
                 }
             }
         }
@@ -146,10 +159,18 @@ fn decode(buf: &[u8]) -> Result<Option<Request>, DecodeError> {
         }
         _ => return Err(DecodeError::Malformed),
     };
+    let app_id = r.optional_text()?;
+    let title = r.optional_text()?;
     if r.pos != body.len() {
         return Err(DecodeError::Malformed);
     }
-    Ok(Some(Request { cwd, env, command }))
+    Ok(Some(Request {
+        cwd,
+        env,
+        command,
+        app_id,
+        title,
+    }))
 }
 
 #[derive(Default)]
@@ -187,6 +208,22 @@ impl Reader<'_> {
     fn os_string(&mut self) -> Result<OsString, DecodeError> {
         let len = self.u32()? as usize;
         Ok(OsString::from_vec(self.take(len)?.to_vec()))
+    }
+
+    /// Text that may be absent. One with a NUL can't be sent to the
+    /// compositor.
+    fn optional_text(&mut self) -> Result<Option<String>, DecodeError> {
+        match self.u32()? {
+            0 => Ok(None),
+            1 => {
+                let text = self.os_string()?.into_string();
+                text.ok()
+                    .filter(|t| !t.contains('\0'))
+                    .map(Some)
+                    .ok_or(DecodeError::Malformed)
+            }
+            _ => Err(DecodeError::Malformed),
+        }
     }
 }
 
@@ -455,6 +492,8 @@ mod tests {
                 (OsString::from_vec(b"X\xff".to_vec()), OsString::new()),
             ],
             command: command.map(|c| c.iter().map(|a| OsString::from_vec(a.to_vec())).collect()),
+            app_id: None,
+            title: None,
         }
     }
 
@@ -462,6 +501,22 @@ mod tests {
     fn requests_round_trip_whatever_their_bytes() {
         for command in [None, Some(&[b"vim" as &[u8], b"caf\xe9.txt"][..])] {
             let request = request(command);
+            assert_eq!(decode(&request.encode()), Ok(Some(request)));
+        }
+    }
+
+    #[test]
+    fn requests_carry_an_app_id_and_a_title() {
+        for (app_id, title) in [
+            (Some("float"), Some("Tiêu đề")),
+            (Some("float"), None),
+            (None, Some("")),
+        ] {
+            let request = Request {
+                app_id: app_id.map(Into::into),
+                title: title.map(Into::into),
+                ..request(None)
+            };
             assert_eq!(decode(&request.encode()), Ok(Some(request)));
         }
     }
@@ -481,8 +536,11 @@ mod tests {
         assert_eq!(decode(b"GE"), Err(DecodeError::BadMagic));
 
         let mut other_version = bytes.clone();
-        other_version[4..8].copy_from_slice(&2u32.to_le_bytes());
-        assert_eq!(decode(&other_version), Err(DecodeError::Version(2)));
+        other_version[4..8].copy_from_slice(&(VERSION + 1).to_le_bytes());
+        assert_eq!(
+            decode(&other_version),
+            Err(DecodeError::Version(VERSION + 1))
+        );
 
         let mut huge = bytes.clone();
         huge[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -490,6 +548,20 @@ mod tests {
 
         let empty_command = request(Some(&[])).encode();
         assert_eq!(decode(&empty_command), Err(DecodeError::Malformed));
+
+        // Text the compositor can't be sent.
+        let with_title = |title: &str| {
+            let title = Some(title.to_owned());
+            let request = Request {
+                title,
+                ..request(None)
+            };
+            request.encode()
+        };
+        assert_eq!(decode(&with_title("a\0b")), Err(DecodeError::Malformed));
+        let mut latin1 = with_title("cafe");
+        *latin1.last_mut().unwrap() = 0xe9;
+        assert_eq!(decode(&latin1), Err(DecodeError::Malformed));
 
         let mut trailing = bytes;
         trailing.push(0);

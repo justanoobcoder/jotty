@@ -111,8 +111,8 @@ use crate::search::{self, Direction};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
 use crate::terminal::{
-    ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MouseEncoding, MouseMode,
-    Notification, NotifyRequest, Screen, Terminal,
+    ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MAX_TITLE_CHARS, MouseEncoding,
+    MouseMode, Notification, NotifyRequest, Screen, Terminal, truncate,
 };
 use crate::vi::{self, ViMode};
 use crate::watch;
@@ -352,6 +352,10 @@ pub struct Spawn {
     /// An xdg-activation token from whoever asked for the window, to give
     /// it focus.
     pub activation_token: Option<String>,
+    /// The window's application ID instead of the config's.
+    pub app_id: Option<String>,
+    /// The window's title, whatever the program sets.
+    pub title: Option<String>,
     /// A file the command reads, removed when the window closes.
     pub temp_file: Option<TempFile>,
 }
@@ -487,8 +491,12 @@ struct TermWindow {
     window: Window,
     /// The smallest size of the terminal area, in logical pixels.
     min_size: (u32, u32),
-    /// The window title, for a decorations frame created later.
+    /// The window title, also for a decorations frame created later and
+    /// notifications without one.
     title: String,
+    /// Programs can't change the title (`--title`).
+    title_fixed: bool,
+    app_id: String,
     term: Terminal,
     pty: Pty,
     /// The loop source woken by `pty_reader`, removed when the window
@@ -815,9 +823,15 @@ impl TermWindow {
         let window = shared
             .xdg_shell
             .create_window(surface, WindowDecorations::RequestServer, qh);
-        let title = config.window.title.clone();
+        let title_fixed = spawn.title.is_some();
+        // Too long a title or application ID would get jotty disconnected.
+        let text = |own: Option<String>, default: &String| {
+            truncate(own.unwrap_or_else(|| default.clone()), MAX_TITLE_CHARS)
+        };
+        let title = text(spawn.title, &config.window.title);
+        let app_id = text(spawn.app_id, &config.window.app_id);
         window.set_title(title.clone());
-        window.set_app_id(config.window.app_id.clone());
+        window.set_app_id(app_id.clone());
         let min_size = (cell.width * 2 + 2 * pad, cell.height + 2 * pad);
         window.set_min_size(Some(min_size));
         // Before the first commit, so the first configure has the size.
@@ -949,6 +963,8 @@ impl TermWindow {
             window,
             min_size,
             title,
+            title_fixed,
+            app_id,
             term,
             pty,
             pty_source: Some(pty_source),
@@ -1475,6 +1491,7 @@ impl TermWindow {
             self.finish_send(written);
         }
         if let Some(title) = title
+            && !self.title_fixed
             && title != self.title
         {
             // Setting a title redraws the whole frame.
@@ -3652,7 +3669,7 @@ impl TermWindow {
             activation.request_token(
                 &self.qh,
                 RequestData {
-                    app_id: Some(self.config.window.app_id.clone()),
+                    app_id: Some(self.app_id.clone()),
                     seat_and_serial: None,
                     surface: Some(self.window.wl_surface().clone()),
                     udata: (),
@@ -3692,8 +3709,7 @@ impl TermWindow {
         let title = notification
             .title
             .as_deref()
-            .or(self.term.screen().title())
-            .unwrap_or(&self.config.window.title)
+            .unwrap_or(&self.title)
             .to_string();
         if shared.bus.is_some() {
             shared.send_notification(self.id, &title, &notification);
@@ -4417,6 +4433,8 @@ impl App {
             cwd: Some(request.cwd),
             env: Some(request.env),
             activation_token,
+            app_id: request.app_id,
+            title: request.title,
             temp_file: None,
         };
         match self.open_window(spawn) {
