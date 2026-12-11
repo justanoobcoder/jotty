@@ -116,6 +116,12 @@ background = "#181818"
 # defaults to palette blue, the text to the background color.
 # mark_foreground = "#181818"
 # mark_background = "#61afef"
+# Colors of search matches, and of the one the search is at; the backgrounds
+# default to palette cyan and yellow, the text to the background color.
+# search_foreground = "#181818"
+# search_background = "#56b6c2"
+# search_current_foreground = "#181818"
+# search_current_background = "#e5c07b"
 # The 16 ANSI colors: black, red, green, yellow, blue, magenta, cyan, white,
 # then their bright variants. A shorter list overrides only the first entries.
 palette = [

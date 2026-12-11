@@ -107,7 +107,7 @@ use crate::notify::{self, Bus, RateLimit};
 use crate::pty::{Foreground, Pty, WindowSize};
 use crate::pty_reader::PtyReader;
 use crate::renderer::{self, Frame, Renderer, Theme, gl, software};
-use crate::search::{self, Direction};
+use crate::search::{self, Direction, Matches};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
 use crate::terminal::{
@@ -1719,6 +1719,10 @@ impl TermWindow {
 
         let pad = self.padding();
         let search_bar = self.search.as_ref().map(Search::bar);
+        let matches = self
+            .search
+            .as_ref()
+            .map(|s| Matches::in_view(self.term.screen(), &s.query, s.found));
         let frame = Frame {
             screen: self.term.screen(),
             selection: self.selection.as_ref(),
@@ -1728,6 +1732,7 @@ impl TermWindow {
             link: self.hovered_link.as_ref().map(|l| (l.start, l.end)),
             mark: self.shift_mark,
             file_marks: Some(&self.file_marks),
+            matches: matches.as_ref(),
             vi_cursor: self.vi.as_ref().map(|vi| vi.cursor),
             label: self
                 .notice

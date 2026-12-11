@@ -398,6 +398,19 @@ pub struct ColorConfig {
     /// Background of files marked for dragging; defaults to palette blue.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark_background: Option<Rgb>,
+    /// Text color of search matches; defaults to the background color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_foreground: Option<Rgb>,
+    /// Background of search matches; defaults to palette cyan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_background: Option<Rgb>,
+    /// Text color of the match the search is at; defaults to the background
+    /// color.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_current_foreground: Option<Rgb>,
+    /// Background of the match the search is at; defaults to palette yellow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_current_background: Option<Rgb>,
     /// Overrides for the 16 ANSI colors, in order (black, red, ..., bright white).
     /// May be shorter than 16 entries; the rest keep their defaults.
     pub palette: Vec<Rgb>,
@@ -414,6 +427,10 @@ impl Default for ColorConfig {
             selection_background: None,
             mark_foreground: None,
             mark_background: None,
+            search_foreground: None,
+            search_background: None,
+            search_current_foreground: None,
+            search_current_background: None,
             palette: Vec::new(),
         }
     }
