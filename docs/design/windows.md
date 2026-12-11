@@ -24,8 +24,9 @@ the font files' mappings and fontconfig's configuration are shared.
 `$XDG_RUNTIME_DIR/jotty-<display>-<config>.sock`, where `<config>` is an
 FNV-1a hash of the canonical `--config` path (or `default`). If a jotty
 answers, this one sends a request: a magic, a version, and length-prefixed
-byte strings for the directory, the environment and the command, so
-nothing needs to be UTF-8. The running jotty reads it from a non-blocking
+byte strings for the directory, the environment and the command, which
+needn't be UTF-8, and the application ID and title if `--app-id` and
+`--title` gave them. The running jotty reads it from a non-blocking
 socket in its event loop, opens a window with that directory and
 environment (taking `XDG_ACTIVATION_TOKEN` from it to activate the window),
 and replies with a status byte. If no jotty answers (no socket, or one
