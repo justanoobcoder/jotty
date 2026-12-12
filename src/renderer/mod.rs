@@ -803,6 +803,11 @@ pub struct Frame<'frame> {
     pub text_blinked_off: bool,
 }
 
+/// The width of a beam cursor for a line `stroke` pixels thick.
+fn beam_width(stroke: f32) -> f32 {
+    (stroke * 2.0).max(1.0)
+}
+
 fn style_of(cell: &Cell) -> Style {
     Style::new(
         cell.flags.contains(Flags::BOLD),
@@ -846,6 +851,11 @@ pub fn build(
     if !screen.graphics().is_empty() {
         placement_quads(frame, m, &mut images);
     }
+
+    let cursor_at = |line: isize, row: usize, col: usize| match frame.vi_cursor {
+        Some(vi) => vi == Point { line, col },
+        None => block_cursor && row == cursor_row && col == cursor_col,
+    };
 
     // Reused: this runs for every clustered cell of every frame.
     let mut cluster_text = String::new();
@@ -898,10 +908,9 @@ pub fn build(
                 Highlight::None
             };
             let selected = highlight != Highlight::None;
-            let is_cursor = match frame.vi_cursor {
-                Some(vi) => vi == Point { line, col: x },
-                None => block_cursor && y == cursor_row && x == cursor_col,
-            };
+            // The cursor may sit on the right half of a wide character,
+            // which is then drawn as the cursor whole.
+            let is_cursor = cursor_at(line, y, x) || (span > 1.0 && cursor_at(line, y, x + 1));
             let (fg, bg) = theme.cell_colors(&cell, highlight, is_cursor.then_some(cursor_color));
             let px = ox + x as f32 * cw;
             // Blinking text that shows something; the cursor keeps its
@@ -1005,20 +1014,38 @@ pub fn build(
     }
 
     if cursor_visible && !block_cursor {
-        let px = ox + cursor_col as f32 * cw;
-        let py = oy + cursor_row as f32 * ch;
-        let beam = (stroke * 2.0).max(1.0).min(cw);
+        // On the right half of a wide character, the cursor covers the
+        // whole character.
+        let cells = screen.visible_row(cursor_row).cells();
+        let mut col = cursor_col;
+        if col > 0
+            && cells
+                .get(col)
+                .is_some_and(|c| c.flags.contains(Flags::WIDE_SPACER))
+        {
+            col -= 1;
+        }
+        let span = if cells
+            .get(col)
+            .is_some_and(|c| c.flags.contains(Flags::WIDE))
+        {
+            2.0
+        } else {
+            1.0
+        };
+        let (px, py) = (ox + col as f32 * cw, oy + cursor_row as f32 * ch);
+        let (width, beam) = (cw * span, beam_width(stroke).min(cw));
         match (frame.focused, screen.cursor_style().shape) {
             (true, CursorShape::Beam) => front.rect(px, py, beam, ch, cursor_color),
             (true, CursorShape::Underline) => {
-                front.rect(px, py + ch - beam, cw, beam, cursor_color)
+                front.rect(px, py + ch - beam, width, beam, cursor_color)
             }
             _ => {
                 // Hollow block for an unfocused window.
-                front.rect(px, py, cw, stroke, cursor_color);
-                front.rect(px, py + ch - stroke, cw, stroke, cursor_color);
+                front.rect(px, py, width, stroke, cursor_color);
+                front.rect(px, py + ch - stroke, width, stroke, cursor_color);
                 front.rect(px, py, stroke, ch, cursor_color);
-                front.rect(px + cw - stroke, py, stroke, ch, cursor_color);
+                front.rect(px + width - stroke, py, stroke, ch, cursor_color);
             }
         }
     }
@@ -1219,7 +1246,7 @@ fn draw_search_bar(
         col += width;
     }
     if col < screen.cols() {
-        let beam = (m.stroke as f32 * 2.0).max(1.0);
+        let beam = beam_width(m.stroke as f32);
         batch.rect(x(col), py, beam, ch, theme.background);
     }
 }
@@ -1283,7 +1310,7 @@ fn draw_preedit(
         .and_then(|c| (first + c).checked_sub(skipped))
         .filter(|&c| c < cols)
     {
-        let beam = (m.stroke as f32 * 2.0).max(1.0);
+        let beam = beam_width(m.stroke as f32);
         batch.rect(col_x(col), py, beam, ch, cursor_color);
     }
 }
@@ -1630,6 +1657,14 @@ mod tests {
         ((v[0], v[1]), [v[4], v[5], v[6]], v[8])
     }
 
+    /// The right edge of quad `i`.
+    fn quad_right(batch: &Batch, i: usize) -> f32 {
+        batch.vertices[i * 6 * VERTEX_FLOATS..][..6 * VERTEX_FLOATS]
+            .chunks(VERTEX_FLOATS)
+            .map(|v| v[0])
+            .fold(f32::MIN, f32::max)
+    }
+
     #[test]
     fn indexed_colors() {
         let t = theme();
@@ -1963,6 +1998,33 @@ mod tests {
         f.focused = false;
         let batch = build_batch(&f, &theme(), METRICS, &mut FakeGlyphs::default());
         assert_eq!(batch.quads(), 4);
+    }
+
+    #[test]
+    fn block_cursor_on_the_right_half_of_a_wide_character_covers_it() {
+        let mut term = Terminal::new(4, 1, 0);
+        // The cursor goes to the second column, the wide character's right half.
+        term.feed("\u{4e2d}\x1b[1;2H".as_bytes());
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        let ((x, _), color, _) = quad_at(&batch, 0);
+        assert_eq!((x, color), (0.0, theme().cursor.to_f32()));
+        assert_eq!(quad_right(&batch, 0), 20.0);
+    }
+
+    #[test]
+    fn hollow_cursor_covers_a_wide_character() {
+        let mut term = Terminal::new(4, 1, 0);
+        term.feed("\u{4e2d}\x1b[1;2H".as_bytes());
+        let mut f = frame(term.screen());
+        f.focused = false;
+        let batch = build_batch(&f, &theme(), METRICS, &mut FakeGlyphs::default());
+        // Top, bottom, left, right: the right edge is at the end of two cells.
+        assert_eq!(quad_right(&batch, batch.quads() - 1), 20.0);
     }
 
     #[test]
