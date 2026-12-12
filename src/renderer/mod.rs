@@ -162,6 +162,10 @@ pub struct Layers {
     pub batch: Batch,
     /// The frame shows blinking text, which needs redrawing as it blinks.
     pub blinking_text: bool,
+    /// Shaping state and scratch text, kept so that their buffers are
+    /// reused: they are filled for every row and clustered cell.
+    shapes: RowShapes,
+    cluster_text: String,
 }
 
 impl Layers {
@@ -836,6 +840,8 @@ pub fn build(
         overlay,
         batch,
         blinking_text,
+        shapes,
+        cluster_text,
     } = layers;
 
     let cursor_visible = screen.cursor_visible()
@@ -857,9 +863,6 @@ pub fn build(
         None => block_cursor && row == cursor_row && col == cursor_col,
     };
 
-    // Reused: this runs for every clustered cell of every frame.
-    let mut cluster_text = String::new();
-    let mut shapes = RowShapes::default();
     for y in 0..screen.rows() {
         let row = screen.visible_row(y);
         let line = y as isize - offset;
@@ -961,14 +964,14 @@ pub fn build(
                 None
             } else if extra.cluster != 0 {
                 cluster_text.clear();
-                screen.cell_text(&cell, &mut cluster_text);
+                screen.cell_text(&cell, cluster_text);
                 // Emoji sequences span several cells; draw them two wide.
                 let wide = span > 1.0
                     || row
                         .cells()
                         .get(x + 1)
                         .is_some_and(|c| c.flags.contains(Flags::CONTINUATION));
-                glyphs.cluster(&cluster_text, style_of(&cell), wide)
+                glyphs.cluster(cluster_text, style_of(&cell), wide)
             } else if cell.c != ' ' {
                 // A Nerd Font icon followed by a space gets both cells, as in
                 // kitty and Ghostty; otherwise it is shrunk to fit its own.
