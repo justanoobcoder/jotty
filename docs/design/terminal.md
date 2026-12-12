@@ -37,8 +37,11 @@ again).
 - modes (application cursor, bracketed paste, autowrap, origin, insert, ...),
   the scroll region, and tab stops.
 - outputs for the application to collect: `take_responses()` (replies to
-  status queries: DSR, DA, DECRQM, OSC 4/10/11/12 color queries, and
-  DECRQSS for SGR, the scroll region and the cursor style), `take_title()`,
+  status queries: DSR, DA, XTVERSION, DECRQM, OSC 4/10/11/12 color queries,
+  DECRQSS for SGR, the scroll region and the cursor style, XTSMGRAPHICS,
+  `CSI 14/16/18 t` size reports, the kitty keyboard flags query `CSI ? u`,
+  XTQMODKEYS, the OSC 99 `p=?` query, and kitty graphics replies),
+  `take_title()` (also set by popping the title stack, `CSI 23 t`),
   `take_bell()`, `take_notifications()` (notifications to show, close or
   list: OSC 9, 777 and 99), `take_clipboard_write()` (OSC 52),
   `take_finished_command()` (OSC 133) and `take_dirty()`.
