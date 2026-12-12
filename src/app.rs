@@ -1153,6 +1153,10 @@ impl TermWindow {
         let same_grid = (screen.cols(), screen.rows()) == (cols, rows);
         screen.set_cell_size(cell.width, cell.height);
         screen.resize(cols, rows);
+        // The redraw below shows the change; only output needs
+        // `after_output`, and a change left pending would keep the search
+        // matches from being cached until the next output.
+        screen.take_dirty();
         // The pixel size of the grid, from which programs work out the
         // cell size for images.
         let size = window_size(cols, rows, cell);
@@ -3878,6 +3882,8 @@ impl TermWindow {
         self.term
             .screen_mut()
             .set_default_cursor_style(cursor_style(new));
+        // Redrawn below, as in `apply_size`.
+        self.term.screen_mut().take_dirty();
         self.update_blink();
         self.renderer.set_theme(theme);
 
