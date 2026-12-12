@@ -550,6 +550,9 @@ struct TermWindow {
     dirty: bool,
     /// A frame callback is outstanding; drawing waits for it.
     frame_pending: bool,
+    /// A frame callback was asked for by a draw that failed, and is due
+    /// with the next commit.
+    frame_callback_uncommitted: bool,
     /// When the program started a synchronized update that is still open.
     /// Which one, by its number, and whether it has taken too long.
     sync_hold: Option<(u64, bool)>,
@@ -1003,6 +1006,7 @@ impl TermWindow {
             configured: false,
             dirty: true,
             frame_pending: false,
+            frame_callback_uncommitted: false,
             sync_hold: None,
             exit: false,
             pty_closed: false,
@@ -1763,7 +1767,11 @@ impl TermWindow {
     fn draw(&mut self) {
         self.dirty = false;
         let surface = self.window.wl_surface().clone();
-        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        // After a failed draw, the callback asked for then is still due
+        // with the next commit; a second one would fire alongside it.
+        if !std::mem::take(&mut self.frame_callback_uncommitted) {
+            surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        }
         self.frame_pending = true;
 
         let pad = self.padding();
@@ -1850,8 +1858,10 @@ impl TermWindow {
     /// so it takes many failures in a row to give up.
     fn draw_failed(&mut self, error: &str) {
         log::error!("{error}");
-        // Nothing was committed, so no frame callback will come.
+        // Nothing was committed, so no frame callback will come until the
+        // next draw commits the one asked for.
         self.frame_pending = false;
+        self.frame_callback_uncommitted = true;
         self.draw_failures += 1;
         if self.draw_failures >= MAX_DRAW_FAILURES {
             log::error!("giving up after {MAX_DRAW_FAILURES} failed frames");
