@@ -55,7 +55,7 @@ quads once per frame, drawn with OpenGL ES or on the CPU.
 | `vi.rs` | Vi mode: cursor motions, visual modes, yanking | no |
 | `notify.rs` | Desktop notifications: a minimal D-Bus client of the session bus for `org.freedesktop.Notifications`. It connects on a thread of its own; once connected it is non-blocking, with a bounded write queue | no |
 | `watch.rs` | Reload triggers: inotify on the directories of the config and the overrides, a SIGUSR1 self-pipe | no |
-| `instance.rs` | Single instance: the socket path, the lock that lets one jotty bind it, and the request a later jotty sends (directory, environment, command) | no |
+| `instance.rs` | Single instance: the socket path, the lock that lets one jotty bind it, and the request a later jotty sends (directory, environment, command, and the application ID and title if given) | no |
 | `font.rs` | Font matching (fontconfig), rasterization (ab_glyph), clusters, box drawing | no |
 | `emoji.rs` | Color emoji: bitmap glyphs, emoji-font ligatures, scaling | no |
 | `shape.rs` | Text shaping (harfrust): ligatures, joining scripts, mark positioning, and placing the glyphs in cells | no |
