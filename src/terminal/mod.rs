@@ -2550,13 +2550,7 @@ impl Screen {
         }
         if width == 2 && self.cursor.col + 1 >= self.cols {
             if self.modes.autowrap && self.cols >= 2 {
-                let (row, col) = (self.cursor.row, self.cursor.col);
-                self.erase_cells(row, col, self.cols);
-                self.grid_mut().rows[row]
-                    .cell_mut(col)
-                    .flags
-                    .insert(Flags::WRAP_GAP);
-                self.wrap_line();
+                self.wrap_from(self.cursor.row, self.cursor.col);
             } else if self.cols >= 2 {
                 self.cursor.col = self.cols - 2;
             } else {
