@@ -1156,7 +1156,8 @@ impl TermWindow {
         // The redraw below shows the change; only output needs
         // `after_output`, and a change left pending would keep the search
         // matches from being cached until the next output. A hovered link
-        // moved with the text, though: the next output looks for it again.
+        // moved with the text, though: the next pointer motion or output
+        // looks for it again.
         if same_grid || self.hovered_link.is_none() {
             screen.take_dirty();
         }
