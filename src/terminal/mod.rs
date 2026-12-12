@@ -1389,9 +1389,17 @@ impl Screen {
         dirty
     }
 
+    /// Whether a change is waiting for `take_dirty`.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
     /// A number that differs whenever the screen changed since it was last
-    /// read, whether or not `take_dirty` has seen the change yet. For
-    /// caching what is computed from the text.
+    /// read, whether or not `take_dirty` has seen the change yet. While
+    /// `is_dirty`, further changes keep the same number, so only trust a
+    /// value read when the screen is not dirty. For caching what is
+    /// computed from the text.
     #[must_use]
     pub fn change_count(&self) -> u64 {
         self.taken_changes + u64::from(self.dirty)

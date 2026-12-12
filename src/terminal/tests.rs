@@ -2134,6 +2134,24 @@ fn change_count_moves_with_output_and_not_without() {
 }
 
 #[test]
+fn change_count_is_only_stable_while_clean() {
+    let mut t = term(10, 1);
+    let _ = t.screen_mut().take_dirty();
+    let clean = t.screen().change_count();
+    t.feed(b"a");
+    // A count read now is shared by the changes that follow, so it is
+    // flagged as unreliable.
+    assert!(t.screen().is_dirty());
+    let during = t.screen().change_count();
+    t.feed(b"b");
+    assert_eq!(t.screen().change_count(), during);
+    let _ = t.screen_mut().take_dirty();
+    assert!(!t.screen().is_dirty());
+    // The settled screen differs from the one before the changes.
+    assert_ne!(t.screen().change_count(), clean);
+}
+
+#[test]
 fn soft_reset_on_the_alt_screen_keeps_the_primary_saved_cursor() {
     let mut t = term(10, 5);
     t.feed(b"\x1b[3;4H\x1b[?1049h\x1b[1;1H\x1b[!p\x1b[?1049l");

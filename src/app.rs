@@ -148,7 +148,7 @@ struct SearchViewKey {
     found: Option<(Point, Point)>,
     display_offset: usize,
     size: (usize, usize),
-    changes: u64,
+    changes: Option<u64>,
 }
 
 /// A scrollback search: the query and the current match.
@@ -1798,15 +1798,26 @@ impl TermWindow {
         let matches = match &self.search {
             Some(s) => {
                 let screen = self.term.screen();
-                let key = SearchViewKey {
-                    query: s.query.clone(),
-                    found: s.found,
-                    display_offset: screen.display_offset(),
-                    size: (screen.cols(), screen.rows()),
-                    changes: screen.change_count(),
-                };
-                if self.search_view.as_ref().is_none_or(|(k, _)| *k != key) {
+                // A screen with changes still waiting has no stable count,
+                // so its matches are never reused (`None` equals nothing).
+                let changes = (!screen.is_dirty()).then(|| screen.change_count());
+                let fresh = changes.is_some()
+                    && self.search_view.as_ref().is_some_and(|(k, _)| {
+                        k.query == s.query
+                            && k.found == s.found
+                            && k.display_offset == screen.display_offset()
+                            && k.size == (screen.cols(), screen.rows())
+                            && k.changes == changes
+                    });
+                if !fresh {
                     let matches = Matches::in_view(screen, &s.query, s.found);
+                    let key = SearchViewKey {
+                        query: s.query.clone(),
+                        found: s.found,
+                        display_offset: screen.display_offset(),
+                        size: (screen.cols(), screen.rows()),
+                        changes,
+                    };
                     self.search_view = Some((key, matches));
                 }
                 self.search_view.as_ref().map(|(_, m)| m)
