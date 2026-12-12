@@ -1,5 +1,7 @@
 # Maintainer: Nguyen Hong Hiep <syaorancode@gmail.com>
 
+# pkgver and the checksums are filled in by the release workflow's `aur` job;
+# the values here are placeholders and lag behind the AUR.
 pkgname=jotty-git
 _pkgname=jotty
 pkgver=2.0.0.r5.gc55c274
