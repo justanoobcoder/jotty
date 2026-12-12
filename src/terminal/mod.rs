@@ -899,6 +899,16 @@ fn ends_prompt(mark: Mark) -> bool {
     }
 }
 
+/// The width of `c` followed by the variation selector `selector`.
+fn width_with_selector(c: char, selector: char) -> usize {
+    use unicode_width::UnicodeWidthStr;
+    // Two characters take at most 8 bytes: no heap allocation.
+    let mut buf = [0; 8];
+    let first = c.encode_utf8(&mut buf).len();
+    let both = first + selector.encode_utf8(&mut buf[first..]).len();
+    std::str::from_utf8(&buf[..both]).map_or(0, UnicodeWidthStr::width)
+}
+
 fn default_tabs(cols: usize) -> Vec<bool> {
     (0..cols).map(|c| c % 8 == 0 && c != 0).collect()
 }
@@ -2605,13 +2615,11 @@ impl Screen {
     /// `☀`): the pair is two cells wide, as in other terminals and in the
     /// width calculations of programs such as starship.
     fn apply_emoji_presentation(&mut self) {
-        use unicode_width::UnicodeWidthStr;
         let Some((row, col)) = self.last_printed else {
             return;
         };
         let cell = self.grid().rows[row].cells()[col];
-        let pair: String = [cell.c, EMOJI_PRESENTATION].into_iter().collect();
-        if pair.width() == 2 {
+        if width_with_selector(cell.c, EMOJI_PRESENTATION) == 2 {
             self.widen(row, col);
         }
     }
@@ -2619,13 +2627,11 @@ impl Screen {
     /// Handles VS15 in grapheme cluster mode after a wide character that
     /// has a text form (like `⌚`): the pair is one cell wide.
     fn apply_text_presentation(&mut self, row: usize, col: usize) {
-        use unicode_width::UnicodeWidthStr;
         let cell = self.grid().rows[row].cells()[col];
-        let pair: String = [cell.c, TEXT_PRESENTATION].into_iter().collect();
         if row != self.cursor.row
             || col + 1 >= self.cols
             || !cell.flags.contains(Flags::WIDE)
-            || pair.width() != 1
+            || width_with_selector(cell.c, TEXT_PRESENTATION) != 1
         {
             return;
         }
@@ -2651,12 +2657,7 @@ impl Screen {
         }
         if col + 1 >= self.cols {
             if self.modes.grapheme_clusters && self.modes.autowrap && self.cols >= 2 {
-                self.erase_cells(row, col, self.cols);
-                self.grid_mut().rows[row]
-                    .cell_mut(col)
-                    .flags
-                    .insert(Flags::WRAP_GAP);
-                self.wrap_line();
+                self.wrap_from(row, col);
                 if let Some((row, col)) = self.print_cell(cell.c, 2, Flags::empty()) {
                     self.grid_mut().rows[row].cell_mut(col).extra = cell.extra;
                     self.cluster_start = Some((row, col));
@@ -2689,6 +2690,17 @@ impl Screen {
             self.cursor.col = col + 2;
         }
         self.dirty = true;
+    }
+
+    /// Blanks `row` from `col` on, marks the gap as left by a wrap, and moves
+    /// to the next line: what is printed there did not fit here.
+    fn wrap_from(&mut self, row: usize, col: usize) {
+        self.erase_cells(row, col, self.cols);
+        self.grid_mut().rows[row]
+            .cell_mut(col)
+            .flags
+            .insert(Flags::WRAP_GAP);
+        self.wrap_line();
     }
 
     fn wrap_line(&mut self) {
