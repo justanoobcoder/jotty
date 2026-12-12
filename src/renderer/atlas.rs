@@ -6,8 +6,8 @@
 use std::hash::BuildHasher;
 use std::rc::Rc;
 
+use foldhash::HashMap;
 use foldhash::fast::FixedState;
-use foldhash::{HashMap, HashSet};
 
 use super::{GlyphCache, GlyphInfo};
 use crate::font::{self, Fonts, Glyph, Style};
@@ -111,8 +111,9 @@ pub struct Atlas {
     /// image holds. They are never allowed to clear the atlas again, so that
     /// the same screen is built the same way every frame; they are drawn
     /// once the room they need is free (after a clear, for one), and a
-    /// glyph not seen yet still gets a fresh start.
-    dropped: HashSet<GlyphKey>,
+    /// glyph not seen yet still gets a fresh start. Each keeps its size, so
+    /// that it is rasterized again only once that room is found.
+    dropped: HashMap<GlyphKey, Dropped>,
     /// Changes whenever bitmaps at known positions may have changed.
     generation: u64,
 }
@@ -131,7 +132,7 @@ impl Atlas {
             glyphs: HashMap::default(),
             overflowed: false,
             retrying: false,
-            dropped: HashSet::default(),
+            dropped: HashMap::default(),
             generation: 0,
         }
     }
@@ -240,35 +241,50 @@ impl<S: FnMut(u32, u32, u32, &Glyph)> Cache<'_, S> {
         if let Some(info) = self.atlas.glyphs.get(&key) {
             return *info;
         }
-        let dropped = self.atlas.dropped.contains(&key);
+        // A dropped glyph only gets the room that is left: it never makes
+        // the atlas overflow again, but it comes back once it fits. Its room
+        // is looked for before it is rasterized again.
+        let was_dropped = self.atlas.dropped.get(&key).copied();
+        let room = match was_dropped {
+            Some(Dropped {
+                width,
+                height,
+                color,
+            }) => Some(self.atlas.packer(color).alloc(width, height)?),
+            None => None,
+        };
         let Some(glyph) = make(self.fonts) else {
             self.atlas.dropped.remove(&key);
             self.atlas.glyphs.insert(key, None);
             return None;
         };
-        // A dropped glyph only gets the room that is left: it never makes
-        // the atlas overflow again, but it comes back once it fits.
-        let info = self.place(&glyph, /* may_overflow= */ !dropped);
-        if info.is_some() {
-            self.atlas.dropped.remove(&key);
-            self.atlas.glyphs.insert(key, info);
-        } else {
-            self.atlas.dropped.insert(key);
-        }
-        info
+        let size = Dropped {
+            width: glyph.width,
+            height: glyph.height,
+            color: glyph.color,
+        };
+        let pos = match room {
+            // The same key rasterizes to the same size until a clear; if it
+            // didn't, the room found doesn't fit it.
+            Some(pos) => (was_dropped == Some(size)).then_some(pos),
+            None => self.atlas.allocate(glyph.width, glyph.height, glyph.color),
+        };
+        let Some(pos) = pos else {
+            self.atlas.dropped.insert(key, size);
+            return None;
+        };
+        self.atlas.dropped.remove(&key);
+        let info = self.place(pos, &glyph);
+        self.atlas.glyphs.insert(key, Some(info));
+        Some(info)
     }
 
-    fn place(&mut self, glyph: &Glyph, may_overflow: bool) -> Option<GlyphInfo> {
-        let atlas = &mut *self.atlas;
-        let (x, y) = if may_overflow {
-            atlas.allocate(glyph.width, glyph.height, glyph.color)?
-        } else {
-            atlas.packer(glyph.color).alloc(glyph.width, glyph.height)?
-        };
-        let side = atlas.packer(glyph.color).size();
+    /// Uploads `glyph` at `(x, y)`, room that was allocated for its size.
+    fn place(&mut self, (x, y): (u32, u32), glyph: &Glyph) -> GlyphInfo {
+        let side = self.atlas.packer(glyph.color).size();
         (self.store)(x, y, side, glyph);
         let size = side as f32;
-        Some(GlyphInfo {
+        GlyphInfo {
             uv: [
                 x as f32 / size,
                 y as f32 / size,
@@ -280,8 +296,16 @@ impl<S: FnMut(u32, u32, u32, &Glyph)> Cache<'_, S> {
             left: glyph.left,
             top: glyph.top,
             color: glyph.color,
-        })
+        }
     }
+}
+
+/// The size of a glyph left out of the atlas, which a place for it needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Dropped {
+    width: u32,
+    height: u32,
+    color: bool,
 }
 
 impl<S: FnMut(u32, u32, u32, &Glyph)> GlyphCache for Cache<'_, S> {
@@ -406,6 +430,56 @@ mod tests {
         let (n, overflowed) = drawn(&mut atlas, &mut fonts);
         assert!(!overflowed);
         assert!(n > full);
+    }
+
+    /// Needs fonts installed; skipped (passes) where none are available.
+    #[test]
+    fn a_dropped_glyph_is_rasterized_again_only_once_it_fits() {
+        let fonts = {
+            let _lock = font::lock_fontconfig();
+            Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false)
+        };
+        let Ok(mut fonts) = fonts else {
+            eprintln!("no system fonts, skipping");
+            return;
+        };
+        // Room for one 20x20 glyph, and no room to grow.
+        let mut atlas = Atlas::new(32, 32, 32, 32);
+        let made = std::cell::Cell::new(0);
+        let frame = |atlas: &mut Atlas, fonts: &mut Fonts| {
+            let mut cache = atlas.cache(fonts, |_, _, _, _| {});
+            let drawn = (1..=2)
+                .filter(|&cells| {
+                    let key = GlyphKey::Underline(Underline::Single, cells);
+                    let glyph = cache.cached(key, |_| {
+                        made.set(made.get() + 1);
+                        Some(Glyph {
+                            width: 20,
+                            height: 20,
+                            left: 0,
+                            top: 0,
+                            data: vec![0; 400],
+                            color: false,
+                        })
+                    });
+                    glyph.is_some()
+                })
+                .count();
+            atlas.take_overflowed();
+            drawn
+        };
+        // Let the overflow and its retry settle.
+        for _ in 0..4 {
+            frame(&mut atlas, &mut fonts);
+        }
+        assert_eq!(atlas.dropped.len(), 1);
+        let before = made.get();
+        // The same screen: the dropped glyph still has no room, and isn't
+        // rasterized for nothing.
+        for _ in 0..3 {
+            assert_eq!(frame(&mut atlas, &mut fonts), 1);
+        }
+        assert_eq!(made.get(), before);
     }
 
     #[test]
