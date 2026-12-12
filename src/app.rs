@@ -1168,6 +1168,13 @@ impl TermWindow {
         if !same_grid {
             self.selection = None;
             self.hints = None;
+            // Its coordinates are stale after a reflow; the next pointer
+            // motion finds it again.
+            self.hovered_link = None;
+            // The reflowed text may match what didn't match before.
+            if let Some(search) = &mut self.search {
+                search.failed = None;
+            }
             self.shift_mark = None;
             self.file_marks.clear();
             self.cancel_fs_wait();
