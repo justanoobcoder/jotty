@@ -4953,8 +4953,8 @@ impl SeatHandler for App {
                     keyboard.release();
                 }
                 // No leave event comes for a keyboard that went away.
-                if let Some((_, window)) = self.split_focused() {
-                    window.focused = false;
+                if let Some((shared, window)) = self.split_focused() {
+                    window.lose_keyboard(shared);
                 }
                 let shared = &mut self.shared;
                 shared.keyboard_focus = None;
