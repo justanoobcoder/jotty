@@ -364,6 +364,9 @@ pub struct Fonts {
     /// picks fonts like it (DejaVu Sans Mono rather than DejaVu Sans for
     /// a monospace font), then any font.
     fallback_families: Vec<String>,
+    /// The first of `fallback_families` (the last one: any font) that each
+    /// fallback face was found through, by face and style.
+    ranks: HashMap<(usize, Style), usize>,
     /// Face covering a character none of the primary faces have.
     fallback: HashMap<(char, Style), Option<usize>>,
     /// The color emoji font, loaded on first use (`None` inside: there is
@@ -395,6 +398,7 @@ impl Fonts {
             loaded: HashMap::new(),
             styles: [0; 4],
             fallback_families: fallback.iter().cloned().chain([family.into()]).collect(),
+            ranks: HashMap::new(),
             fallback: HashMap::new(),
             emoji: None,
             px,
@@ -533,25 +537,37 @@ impl Fonts {
         if let Some(&face) = self.fallback.get(&(c, style)) {
             return face;
         }
-        // A fallback face loaded for another character often has this one
-        // too, and asking fontconfig is a blocking match per family.
-        let loaded = (0..self.faces.len())
-            .filter(|&face| {
-                self.loaded
-                    .iter()
-                    .any(|(&(_, s), &i)| i == face && s == style)
-            })
-            .find(|&face| has_glyph(&self.faces[face], c));
-        if loaded.is_some() {
-            self.fallback.insert((c, style), loaded);
-            return loaded;
-        }
+        // A fallback face loaded for another character often has this one,
+        // and asking fontconfig is a blocking match per family. It stands
+        // in only for the families after the one it was found through, so
+        // that the order does not depend on what was shown before.
+        let loaded = self
+            .ranks
+            .iter()
+            .filter(|&(&(face, s), _)| s == style && has_glyph(&self.faces[face], c))
+            .map(|(&(face, _), &rank)| (rank, face))
+            .min();
+        let families = self.fallback_families.len() + 1;
+        let better = loaded.map_or(families, |(rank, _)| rank);
         // The configured families, then any font.
-        let face = (0..=self.fallback_families.len()).find_map(|i| {
-            let family = self.fallback_families.get(i).cloned().unwrap_or_default();
-            let face = self.find_and_load(&family, style, Some(c)).ok()?;
-            has_glyph(&self.faces[face], c).then_some(face)
-        });
+        let mut face = None;
+        for rank in 0..better {
+            let family = self
+                .fallback_families
+                .get(rank)
+                .cloned()
+                .unwrap_or_default();
+            let Ok(found) = self.find_and_load(&family, style, Some(c)) else {
+                continue;
+            };
+            let best = self.ranks.entry((found, style)).or_insert(rank);
+            *best = (*best).min(rank);
+            if has_glyph(&self.faces[found], c) {
+                face = Some(found);
+                break;
+            }
+        }
+        let face = face.or(loaded.map(|(_, face)| face));
         if face.is_none() {
             log::debug!("no font covers {c:?} (U+{:04X})", c as u32);
         }
@@ -2063,6 +2079,15 @@ pub fn points_to_px(points: f32, scale: f32) -> f32 {
     points * 96.0 / 72.0 * scale
 }
 
+/// Held by the tests that call `Fontconfig::current`, which must not run
+/// on two threads at once.
+#[cfg(test)]
+pub(crate) fn lock_fontconfig() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .expect("a test holding the Fontconfig lock panicked")
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
@@ -2204,6 +2229,7 @@ mod tests {
 
     #[test]
     fn vs15_asks_for_the_text_form_in_a_cluster() {
+        let _lock = lock_fontconfig();
         let Ok(mut fonts) = Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false) else {
             return;
         };
@@ -2214,6 +2240,7 @@ mod tests {
 
     #[test]
     fn an_inkless_spacing_character_in_a_cluster_takes_its_cell() {
+        let _lock = lock_fontconfig();
         let Ok(mut fonts) = Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false) else {
             return;
         };
@@ -2232,6 +2259,7 @@ mod tests {
 
     #[test]
     fn marks_are_not_combined_with_a_color_glyph() {
+        let _lock = lock_fontconfig();
         let Ok(mut fonts) = Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false) else {
             return;
         };
@@ -2654,6 +2682,7 @@ mod tests {
     /// Needs fonts installed; skipped (passes) where none are available.
     #[test]
     fn windows_share_the_fontconfig_configuration() {
+        let _lock = lock_fontconfig();
         let (Ok(a), Ok(b)) = (
             Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false),
             Fonts::try_new("monospace", &[], 20.0, /* ligatures= */ false),
@@ -2668,6 +2697,7 @@ mod tests {
     /// such as the Nix build sandbox.
     #[test]
     fn loads_system_monospace() {
+        let _lock = lock_fontconfig();
         let Ok(mut fonts) = Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false) else {
             eprintln!("no system fonts, skipping");
             return;
@@ -2761,7 +2791,10 @@ mod tests {
         file: &str,
     ) -> Option<Fonts> {
         let fallback: Vec<String> = fallback.iter().map(|f| f.to_string()).collect();
-        let mut fonts = Fonts::try_new(family, &fallback, 16.0, ligatures).ok()?;
+        let mut fonts = {
+            let _lock = lock_fontconfig();
+            Fonts::try_new(family, &fallback, 16.0, ligatures).ok()?
+        };
         let found = sample.chars().all(|c| {
             let face = fonts.face_for(c, Style::Regular);
             fonts
@@ -2773,6 +2806,40 @@ mod tests {
             eprintln!("no {file} font, skipping");
         }
         found.then_some(fonts)
+    }
+
+    /// The file of the face drawing `c` in `fonts`.
+    fn file_for(fonts: &mut Fonts, c: char) -> Option<PathBuf> {
+        let face = fonts.face_for(c, Style::Regular)?;
+        fonts
+            .loaded
+            .iter()
+            .find(|&(&(_, _), &i)| i == face)
+            .map(|((file, _), _)| file.path.clone())
+    }
+
+    /// Needs fonts installed; skipped (passes) where none are available.
+    #[test]
+    fn fallback_does_not_depend_on_what_was_shown_before() {
+        let probes = [
+            '\u{4e2d}', '\u{633}', '\u{5d0}', '\u{2665}', '\u{e0b0}', '\u{3b1}',
+        ];
+        let new = || {
+            let _lock = lock_fontconfig();
+            Fonts::try_new("monospace", &["Noto Sans CJK JP".to_string()], 16.0, false).ok()
+        };
+        let (Some(mut forward), Some(mut backward)) = (new(), new()) else {
+            eprintln!("no system fonts, skipping");
+            return;
+        };
+        let first: Vec<_> = probes.iter().map(|&c| file_for(&mut forward, c)).collect();
+        let mut second: Vec<_> = probes
+            .iter()
+            .rev()
+            .map(|&c| file_for(&mut backward, c))
+            .collect();
+        second.reverse();
+        assert_eq!(first, second);
     }
 
     /// The glyphs drawn from each cell of a shaped word.

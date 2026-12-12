@@ -237,6 +237,7 @@ mod tests {
     /// skipped where it isn't.
     #[test]
     fn draws_sequences_from_the_system_font() {
+        let _lock = crate::font::lock_fontconfig();
         let Some(font) = crate::font::load_emoji_font() else {
             return;
         };
