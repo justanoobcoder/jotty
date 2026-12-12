@@ -274,7 +274,9 @@ fn socket_path(runtime_dir: &Path, display: &OsStr, config: Option<&Path>) -> Pa
         .to_string_lossy();
     let key = match config {
         Some(path) => {
-            let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+            // Not canonicalized: a symlink into the Nix store changes its target
+            // with every generation, and the socket name must not.
+            let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
             format!("{:016x}", fnv1a(path.as_os_str().as_bytes()))
         }
         None => "default".to_owned(),
@@ -608,6 +610,21 @@ mod tests {
             a,
             socket_path(dir, "wayland-1".as_ref(), Some(Path::new("/nonexistent/a")))
         );
+    }
+
+    #[test]
+    fn the_socket_ignores_where_a_config_symlink_points() {
+        let dir = TestDir::new("config-link");
+        let (one, two, link) = (dir.0.join("one"), dir.0.join("two"), dir.0.join("link"));
+        fs::write(&one, "").unwrap();
+        fs::write(&two, "").unwrap();
+        let name = |path: &Path| socket_path(&dir.0, "wayland-1".as_ref(), Some(path));
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let before = name(&link);
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&two, &link).unwrap();
+        assert_eq!(name(&link), before);
+        assert_ne!(name(&one), name(&two));
     }
 
     /// A directory of its own for a test, removed when dropped.
