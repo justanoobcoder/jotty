@@ -25,6 +25,13 @@ command finishes:
 make; printf '\e]777;notify;make;finished with status %d\a' $?
 ```
 
+A message without a title works too (OSC 9, as iTerm2 does). A message that
+starts with a number is not shown:
+
+```sh
+printf '\e]9;%s\a' 'make finished'
+```
+
 jotty also speaks kitty's [notification protocol](https://sw.kovidgoyal.net/kitty/desktop-notifications/)
 (OSC 99), which `kitten notify` uses.
 With it, a program can give a notification an icon (by name, or as a PNG,
