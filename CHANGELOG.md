@@ -17,17 +17,9 @@ CHANGELOG
 - Window titles and notifications with many semicolons in them are no longer cut short, and programs can set or reset any number of palette colors at once
 - Sixel images with text written over them no longer fall apart when the font size changes
 - Programs that use the kitty keyboard protocol and ask for alternate keys are told which US key was pressed on every layout, including AZERTY, Dvorak and punctuation keys, for shortcuts that go by the key's place
-- A soft reset clears only the saved cursor of the screen you are on
-- Programs that read the terminfo entry no longer think jotty supports the visual bell, left and right margins or xterm's reply formats
-- Search highlights no longer go stale while the screen is still changing
+- Programs that read the terminfo entry no longer think jotty supports left and right margins or xterm's reply formats
 - Glyphs that did not fit in the glyph cache come back once there is room, instead of staying blank
-- Opening a link no longer leaves a window activation request open on Wayland
-- A config file given with `..` in its path is treated as the same file as the plain path
-
-### Performance
-
-- Searching in a window that was resized or whose config was reloaded no longer redoes all the matching
-- Glyphs that do not fit in the glyph cache are drawn again with less work
+- With `--single-instance` and a config file that is a symlink, as home-manager makes, a new jotty still finds the running one after the link changes
 
 ## 2.5.0
 
