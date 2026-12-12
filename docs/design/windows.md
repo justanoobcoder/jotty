@@ -79,6 +79,12 @@ and activates its own surface with it; compositors show such a request as
 urgency rather than moving focus. It asks once until the window is focused
 again.
 
+When a link is opened, jotty requests an `xdg-activation` token with the
+click's serial and starts the launcher once it arrives, with the token in
+`XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`, so that the window it
+opens may take the focus. Without `xdg-activation`, the launcher starts
+at once, with those variables removed.
+
 Notifications (OSC 9, OSC 777, OSC 99, and a command that ran for at least
 `window.command_notify_after` seconds, as shell integration reports it) are
 shown only while the window is unfocused and `window.notifications` is set,
