@@ -552,6 +552,34 @@ mod tests {
     }
 
     #[test]
+    fn foreground_cwd_is_the_directory_of_the_foreground_program() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let args = ["-c".into(), "echo ready; read _".into()];
+        let mut pty = Pty::spawn("/bin/sh", &args, &xterm(), SIZE, Some(&dir), None).unwrap();
+        wait_for(&mut pty, "ready");
+        assert_eq!(pty.foreground_cwd(), Some(dir));
+    }
+
+    #[test]
+    fn dropping_the_pty_hangs_up_and_reaps_the_child() {
+        let mut pty = sh("echo ready; exec sleep 30");
+        wait_for(&mut pty, "ready");
+        let pid = pty.child.id() as libc::pid_t;
+        drop(pty);
+        // The child dies of SIGHUP and the reaper thread collects it, after
+        // which the pid no longer exists. A zombie would still answer.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            // SAFETY: signal 0 only checks that the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the child is still there");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
     fn input_reaches_child() {
         let mut pty = sh("read line; echo \"got:$line\"");
         pty.write(b"hello\n").unwrap();
