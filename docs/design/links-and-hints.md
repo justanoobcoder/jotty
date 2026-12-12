@@ -4,8 +4,9 @@
 `git://`, `mailto:`, ...) and may wrap across rows. Trailing punctuation
 and unmatched closing brackets are left out, so `(see https://x.org/a).`
 opens `https://x.org/a`. `url.regex` patterns are matched against the line
-under the pointer; an invalid one is logged and only the built-in URL
-pattern is used. A link opens when the button is released, unless the
+under the pointer; an invalid one is a config error: a reload keeps the
+old settings, startup falls back to the defaults, and with `--config` jotty
+refuses to start. A link opens when the button is released, unless the
 pointer moved.
 
 **Files.** A path is absolute, starts with `~/`, or is relative to the

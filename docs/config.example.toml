@@ -194,7 +194,8 @@ regex = []
 
 [hints]
 # The hints action (Ctrl+Shift+E) labels links and other useful text on the
-# screen: paths, git and Nix hashes, IPv4 and IPv6 addresses.
+# screen: paths, git and Nix hashes, UUIDs, IPv4 and IPv6 addresses, and
+# names of existing files.
 
 # Regular expressions (Rust regex syntax) for more text to label; the match
 # can be copied or inserted, and opened when it is also a link or names an

@@ -33,8 +33,8 @@ that support `ext-background-effect-v1`. See
 
 <!-- screenshot: hints.gif -->
 
-Ctrl+Shift+E labels the links, paths, git and Nix hashes and IP addresses
-on the screen. Type a label, then Ctrl+C copies the text, Ctrl+O opens it
+Ctrl+Shift+E labels the links, paths, git and Nix hashes, UUIDs, IP
+addresses and names of existing files on the screen. Type a label, then Ctrl+C copies the text, Ctrl+O opens it
 and Ctrl+I inserts it at the cursor, all without the mouse. `hints.regex`
 labels more kinds of text. See [Hints](user/hints.md).
 
