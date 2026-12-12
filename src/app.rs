@@ -1940,14 +1940,7 @@ impl TermWindow {
         if self.vi.is_some() {
             return self.vi_key(shared, &event, base);
         }
-        let key = Key {
-            keysym: event.keysym,
-            us: shared.us_key(event.raw_code),
-            base,
-            latin: shared.latin_keysym(event.raw_code),
-            text: event.utf8.as_deref(),
-            action,
-        };
+        let key = shared.key_for(&event, base, latin, action);
         if let Some(bytes) = input::encode(&key, shared.modifiers, self.key_modes()) {
             shared.sent_keys.insert(event.raw_code);
             // Holding Ctrl to click a link isn't typing.
@@ -2152,14 +2145,9 @@ impl TermWindow {
         if !shared.sent_keys.remove(&event.raw_code) {
             return;
         }
-        let key = Key {
-            keysym: event.keysym,
-            us: shared.us_key(event.raw_code),
-            base: shared.base_keysym(event.raw_code),
-            latin: shared.latin_keysym(event.raw_code),
-            text: event.utf8.as_deref(),
-            action: KeyAction::Release,
-        };
+        let base = shared.base_keysym(event.raw_code);
+        let latin = shared.latin_keysym(event.raw_code);
+        let key = shared.key_for(&event, base, latin, KeyAction::Release);
         if let Some(bytes) = input::encode(&key, shared.modifiers, self.key_modes()) {
             self.send(&bytes);
         }
@@ -4017,6 +4005,25 @@ impl Shared {
         self.background_effect
             .capabilities()
             .is_some_and(|c| c.contains(EffectCapability::Blur))
+    }
+
+    /// `event` as the input encoder takes it, with its `base` and `latin`
+    /// symbols.
+    fn key_for<'a>(
+        &self,
+        event: &'a KeyEvent,
+        base: Option<Keysym>,
+        latin: Option<Keysym>,
+        action: KeyAction,
+    ) -> Key<'a> {
+        Key {
+            keysym: event.keysym,
+            us: self.us_key(event.raw_code),
+            base,
+            latin,
+            text: event.utf8.as_deref(),
+            action,
+        }
     }
 
     /// The symbol `raw_code` produces without modifiers, in the active layout.
