@@ -583,13 +583,6 @@ fn line_drawing_charset() {
 }
 
 #[test]
-fn repeat_last_character() {
-    let mut t = term(10, 1);
-    t.feed(b"x\x1b[3b");
-    assert_eq!(lines(&t), ["xxxx"]);
-}
-
-#[test]
 fn repeat_is_limited_to_a_row() {
     let mut t = term(10, 3);
     t.feed(b"x\x1b[65535b");
@@ -884,15 +877,6 @@ fn erasing_removes_marks() {
 }
 
 #[test]
-fn synchronized_output_mode() {
-    let mut t = term(10, 2);
-    t.feed(b"\x1b[?2026h");
-    assert!(t.screen().modes.synchronized);
-    t.feed(b"\x1b[?2026l");
-    assert!(!t.screen().modes.synchronized);
-}
-
-#[test]
 fn mode_reports() {
     let mut t = term(10, 2);
     t.feed(b"\x1b[?2026h\x1b[?2026$p\x1b[?25l\x1b[?25$p\x1b[?9999$p\x1b[4$p\x1b[?5h\x1b[?5$p");
@@ -900,6 +884,9 @@ fn mode_reports() {
         t.screen_mut().take_responses(),
         b"\x1b[?2026;1$y\x1b[?25;2$y\x1b[?9999;0$y\x1b[4;2$y\x1b[?5;1$y"
     );
+    // Synchronized output also reports once it ends.
+    t.feed(b"\x1b[?2026l\x1b[?2026$p");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[?2026;2$y");
 }
 
 #[test]
@@ -1581,8 +1568,8 @@ fn decrqss_reports_other_settings() {
     // Unknown requests are reported as invalid.
     t.feed(b"\x1bP$qx\x1b\\");
     assert_eq!(t.screen_mut().take_responses(), b"\x1bP0$r\x1b\\");
-    // Other DCS strings are ignored.
-    t.feed(b"\x1bPq#0;2;0;0;0\x1b\\");
+    // Other DCS strings are ignored (here XTGETTCAP).
+    t.feed(b"\x1bP+q544e\x1b\\");
     assert!(t.screen_mut().take_responses().is_empty());
 }
 
@@ -3431,4 +3418,89 @@ fn title_stack_is_capped() {
     }
     // The pushes past the tenth were dropped, so the oldest, t0, is still there.
     assert_eq!(t.screen_mut().take_title().as_deref(), Some("t0"));
+}
+
+#[test]
+fn hts_sets_and_tbc_clears_tab_stops() {
+    let mut t = term(20, 2);
+    t.feed(b"\x1b[1;4H\x1bH\r\t");
+    assert_eq!(t.screen().cursor(), (0, 3));
+    // TBC 0 clears the stop at the cursor; the default one at 8 is next.
+    t.feed(b"\x1b[0g\r\t");
+    assert_eq!(t.screen().cursor(), (0, 8));
+    // TBC 3 clears all of them: a tab goes to the last column.
+    t.feed(b"\x1b[3g\r\t");
+    assert_eq!(t.screen().cursor(), (0, 19));
+}
+
+#[test]
+fn cht_and_cbt_move_by_tab_stops() {
+    let mut t = term(30, 1);
+    t.feed(b"\x1b[2I");
+    assert_eq!(t.screen().cursor(), (0, 16));
+    t.feed(b"\x1b[Z");
+    assert_eq!(t.screen().cursor(), (0, 8));
+    t.feed(b"\x1b[1;11H\x1b[2Z");
+    assert_eq!(t.screen().cursor(), (0, 0));
+    // Past the last stop: the last column.
+    t.feed(b"\x1b[9I");
+    assert_eq!(t.screen().cursor(), (0, 29));
+}
+
+#[test]
+fn lnm_makes_a_line_feed_return_the_carriage() {
+    let mut t = term(10, 3);
+    t.feed(b"ab\ncd");
+    assert_eq!(lines(&t), ["ab", "  cd", ""]);
+    t.feed(b"\x1b[2J\x1b[H\x1b[20h\x1b[20$p");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[20;1$y");
+    t.feed(b"ab\ncd");
+    assert_eq!(lines(&t), ["ab", "cd", ""]);
+}
+
+#[test]
+fn mode_1047_clears_the_alternate_screen_on_the_way_out() {
+    let mut t = term(10, 2);
+    t.feed(b"main\x1b[?1047h");
+    t.feed(b"alt");
+    assert_eq!(lines(&t), ["    alt", ""]);
+    t.feed(b"\x1b[?1047l");
+    assert_eq!(lines(&t), ["main", ""]);
+    t.feed(b"\x1b[?1047h");
+    assert_eq!(lines(&t), ["", ""]);
+}
+
+#[test]
+fn mode_1048_saves_and_restores_the_cursor() {
+    let mut t = term(10, 3);
+    t.feed(b"\x1b[2;3H\x1b[?1048h\x1b[1;1H");
+    t.feed(b"\x1b[?1048l");
+    assert_eq!(t.screen().cursor(), (1, 2));
+}
+
+#[test]
+fn a_width_change_on_the_alternate_screen_reflows_the_saved_primary_cursor() {
+    let mut t = term(8, 3);
+    t.feed(b"abcdef\x1b[?1049h");
+    t.screen_mut().resize(4, 3);
+    t.feed(b"\x1b[?1049l");
+    assert_eq!(lines(&t), ["abcd", "ef", ""]);
+    assert_eq!(t.screen().cursor(), (1, 2));
+}
+
+#[test]
+fn the_keyboard_flag_stack_drops_its_oldest_entry_when_full() {
+    let mut t = term(10, 2);
+    t.feed(b"\x1b[=7u");
+    for flags in 1..=17 {
+        t.feed(format!("\x1b[>{flags}u").as_bytes());
+    }
+    assert_eq!(t.screen().keyboard_flags(), 17);
+    // 16 entries come back, newest first; the first push (of 7) was dropped.
+    for flags in (1..=16).rev() {
+        t.feed(b"\x1b[<u");
+        assert_eq!(t.screen().keyboard_flags(), flags);
+    }
+    t.feed(b"\x1b[<u");
+    assert_eq!(t.screen().keyboard_flags(), 0);
 }
