@@ -2037,7 +2037,11 @@ impl Screen {
         }
         self.scroll_top = 0;
         self.scroll_bottom = rows - 1;
-        self.tabs = default_tabs(cols);
+        // Tab stops the program set (or cleared) survive a change of rows.
+        let old_cols = self.tabs.len();
+        self.tabs.truncate(cols);
+        self.tabs
+            .extend((old_cols..cols).map(|c| c % 8 == 0 && c != 0));
         self.display_offset = 0;
         self.dirty = true;
     }

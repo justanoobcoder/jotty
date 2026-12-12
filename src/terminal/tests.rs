@@ -3308,3 +3308,23 @@ fn ich_in_right_half_of_wide_char_leaves_no_orphan_spacer() {
     t.feed("中\x1b[1;2H\x1b[@\x1b[1;2Hab".as_bytes());
     assert_eq!(lines(&t), [" ab", ""]);
 }
+
+#[test]
+fn resizing_rows_keeps_custom_tab_stops() {
+    let mut t = term(20, 3);
+    t.feed(b"\x1b[3g\x1b[1;5H\x1bH");
+    t.screen_mut().resize(20, 5);
+    t.feed(b"\x1b[1;1H\t");
+    assert_eq!(t.screen().cursor(), (0, 4));
+}
+
+#[test]
+fn widening_adds_default_tab_stops_after_the_old_columns() {
+    let mut t = term(10, 2);
+    t.feed(b"\x1b[3g\x1b[1;5H\x1bH");
+    t.screen_mut().resize(30, 2);
+    t.feed(b"\x1b[1;1H\t");
+    assert_eq!(t.screen().cursor(), (0, 4));
+    t.feed(b"\t");
+    assert_eq!(t.screen().cursor(), (0, 16));
+}
