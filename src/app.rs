@@ -797,6 +797,16 @@ fn hint_patterns(config: &Config) -> Patterns {
     Patterns::try_new(&config.hints.regex).expect("checked by Config::check")
 }
 
+/// The smallest window size, in logical pixels: two columns and a row
+/// plus the padding, from physical cell sizes and padding at `scale`.
+fn min_window_size(cell_width: u32, cell_height: u32, padding: u32, scale: f64) -> (u32, u32) {
+    let logical = |v: u32| (f64::from(v) / scale).ceil() as u32;
+    (
+        logical(cell_width * 2 + 2 * padding),
+        logical(cell_height + 2 * padding),
+    )
+}
+
 /// The exit code that reports how the child ended, as a shell would.
 fn exit_code(status: ExitStatus) -> u8 {
     use std::os::unix::process::ExitStatusExt;
@@ -840,7 +850,7 @@ impl TermWindow {
         let app_id = text(spawn.app_id, &config.window.app_id);
         window.set_title(title.clone());
         window.set_app_id(app_id.clone());
-        let min_size = (cell.width * 2 + 2 * pad, cell.height + 2 * pad);
+        let min_size = min_window_size(cell.width, cell.height, pad, 1.0);
         window.set_min_size(Some(min_size));
         // Before the first commit, so the first configure has the size.
         match config.window.startup_mode {
@@ -1137,7 +1147,31 @@ impl TermWindow {
             }
         }
         self.vi_refresh();
+        self.update_min_size();
         self.request_redraw();
+    }
+
+    /// Recomputes the smallest window size, which follows the cell size
+    /// and the padding.
+    fn update_min_size(&mut self) {
+        let cell = self.renderer.cell();
+        let min_size = min_window_size(cell.width, cell.height, self.padding(), self.scale);
+        if min_size != self.min_size {
+            self.min_size = min_size;
+            self.push_min_size();
+        }
+    }
+
+    /// Tells the compositor the smallest window size, with the frame's
+    /// borders if it is shown.
+    fn push_min_size(&self) {
+        let (w, h) = match &self.frame {
+            Some(frame) if !frame.is_hidden() => {
+                frame.add_borders(self.min_size.0, self.min_size.1)
+            }
+            _ => self.min_size,
+        };
+        self.window.set_min_size(Some((w, h)));
     }
 
     /// Shows or hides the decorations frame for `configure`, and returns
@@ -6151,6 +6185,13 @@ fn copied_notice(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smallest_window_follows_the_cell_size_padding_and_scale() {
+        assert_eq!(min_window_size(10, 20, 4, 1.0), (28, 28));
+        assert_eq!(min_window_size(20, 40, 8, 2.0), (28, 28));
+        assert_eq!(min_window_size(21, 40, 8, 2.0), (29, 28));
+    }
 
     #[test]
     fn a_query_that_never_matched_isnt_searched_for_again() {
