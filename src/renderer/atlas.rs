@@ -5,8 +5,8 @@
 use std::hash::BuildHasher;
 use std::rc::Rc;
 
-use foldhash::HashMap;
 use foldhash::fast::FixedState;
+use foldhash::{HashMap, HashSet};
 
 use super::{GlyphCache, GlyphInfo};
 use crate::font::{self, Fonts, Glyph, Style};
@@ -105,6 +105,11 @@ pub struct Atlas {
     /// the screen needs more than it holds, and clearing again would only
     /// repeat forever: the glyphs that don't fit go undrawn instead.
     retrying: bool,
+    /// Glyphs that didn't fit when the screen needed more than the largest
+    /// image holds. They stay out until the atlas is cleared, so that the
+    /// same screen is drawn the same way every frame instead of clearing the
+    /// atlas again each time; a glyph not seen yet still gets a fresh start.
+    dropped: HashSet<GlyphKey>,
     /// Changes whenever bitmaps at known positions may have changed.
     generation: u64,
 }
@@ -123,6 +128,7 @@ impl Atlas {
             glyphs: HashMap::default(),
             overflowed: false,
             retrying: false,
+            dropped: HashSet::default(),
             generation: 0,
         }
     }
@@ -150,6 +156,7 @@ impl Atlas {
         self.packer.clear();
         self.color_packer.clear();
         self.glyphs.clear();
+        self.dropped.clear();
         self.generation += 1;
     }
 
@@ -230,10 +237,18 @@ impl<S: FnMut(u32, u32, u32, &Glyph)> Cache<'_, S> {
         if let Some(info) = self.atlas.glyphs.get(&key) {
             return *info;
         }
-        let info = make(self.fonts).and_then(|glyph| self.place(&glyph));
-        // A glyph that only lacks room now may fit in a later frame.
-        if info.is_some() || !self.atlas.retrying {
+        if self.atlas.dropped.contains(&key) {
+            return None;
+        }
+        let Some(glyph) = make(self.fonts) else {
+            self.atlas.glyphs.insert(key, None);
+            return None;
+        };
+        let info = self.place(&glyph);
+        if info.is_some() {
             self.atlas.glyphs.insert(key, info);
+        } else {
+            self.atlas.dropped.insert(key);
         }
         info
     }
@@ -316,6 +331,41 @@ mod tests {
         // The next frame can start over.
         assert!(atlas.allocate(10, 10, /* color= */ false).is_some());
         assert!(atlas.take_overflowed());
+    }
+
+    /// Needs fonts installed; skipped (passes) where none are available.
+    #[test]
+    fn a_screen_too_big_for_the_atlas_is_built_the_same_every_frame() {
+        let fonts = {
+            let _lock = font::lock_fontconfig();
+            Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false)
+        };
+        let Ok(mut fonts) = fonts else {
+            eprintln!("no system fonts, skipping");
+            return;
+        };
+        // Room for a few glyphs only.
+        let mut atlas = Atlas::new(32, 32, 32, 32);
+        let chars: Vec<char> = ('!'..='~').collect();
+        let frame = |atlas: &mut Atlas, fonts: &mut Fonts| {
+            let mut builds = 0;
+            loop {
+                builds += 1;
+                let mut cache = atlas.cache(fonts, |_, _, _, _| {});
+                for &c in &chars {
+                    cache.glyph(c, Style::Regular, /* wide= */ false);
+                }
+                if !atlas.take_overflowed() || builds == 16 {
+                    return builds;
+                }
+            }
+        };
+        assert!(frame(&mut atlas, &mut fonts) > 1);
+        let generation = atlas.generation();
+        for _ in 0..3 {
+            assert_eq!(frame(&mut atlas, &mut fonts), 1);
+            assert_eq!(atlas.generation(), generation);
+        }
     }
 
     #[test]
