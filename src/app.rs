@@ -45,6 +45,11 @@ use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_vie
 use smithay_client_toolkit::reexports::protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use smithay_client_toolkit::reexports::protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 use smithay_client_toolkit::dispatch2::Dispatch2;
+use smithay_client_toolkit::globals::ProvidesBoundGlobal;
+use smithay_client_toolkit::reexports::protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use smithay_client_toolkit::reexports::protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::channel;
 use smithay_client_toolkit::reexports::calloop::ping;
@@ -3341,16 +3346,18 @@ impl TermWindow {
             .env_remove("XDG_ACTIVATION_TOKEN")
             .env_remove("DESKTOP_STARTUP_ID");
         let (Some(activation), Some(seat)) = (&shared.activation, shared.seat()) else {
+            log::debug!("launching without an activation token: the compositor has none");
             return spawn_launcher(&mut command);
         };
         // The launcher starts once the token arrives.
-        activation.request_token(
+        request_token(
+            activation,
             &self.qh,
-            RequestData {
+            TokenRequest {
                 app_id: Some(self.app_id.clone()),
                 seat_and_serial: Some((seat, shared.last_serial)),
-                surface: Some(self.window.wl_surface().clone()),
-                udata: Some(Mutex::new(command)),
+                surface: self.window.wl_surface().clone(),
+                launcher: Some(Mutex::new(command)),
             },
         );
     }
@@ -3770,13 +3777,14 @@ impl TermWindow {
         }
         self.attention_requested = true;
         if let Some(activation) = &shared.activation {
-            activation.request_token(
+            request_token(
+                activation,
                 &self.qh,
-                RequestData {
+                TokenRequest {
                     app_id: Some(self.app_id.clone()),
                     seat_and_serial: None,
-                    surface: Some(self.window.wl_surface().clone()),
-                    udata: None,
+                    surface: self.window.wl_surface().clone(),
+                    launcher: None,
                 },
             );
         }
@@ -5771,20 +5779,63 @@ impl DataOfferHandler for App {
 }
 
 impl ActivationHandler for App {
-    /// The launcher of a link to start with the token, if that is what
-    /// the token was asked for.
-    type RequestUdata = Option<Mutex<Command>>;
+    /// Tokens are requested with [`request_token`], which handles them (and
+    /// destroys them) itself.
+    type RequestUdata = ();
 
-    fn new_token(&mut self, token: String, data: &RequestData<Self::RequestUdata>) {
-        if let Some(launcher) = &data.udata {
-            let mut command = launcher.lock().unwrap_or_else(PoisonError::into_inner);
-            command
-                .env("XDG_ACTIVATION_TOKEN", &token)
-                .env("DESKTOP_STARTUP_ID", &token);
-            return spawn_launcher(&mut command);
-        }
-        if let (Some(activation), Some(surface)) = (&self.shared.activation, &data.surface) {
-            activation.activate::<App>(surface, token);
+    fn new_token(&mut self, _: String, _: &RequestData<()>) {}
+}
+
+/// What an xdg-activation token is asked for.
+struct TokenRequest {
+    app_id: Option<String>,
+    seat_and_serial: Option<(WlSeat, u32)>,
+    surface: WlSurface,
+    /// The launcher of a link to start with the token. Without one, the
+    /// token activates `surface`.
+    launcher: Option<Mutex<Command>>,
+}
+
+/// Asks for a token like `ActivationState::request_token`, but destroys
+/// the token object once it has answered, which that doesn't.
+fn request_token(activation: &ActivationState, qh: &QueueHandle<App>, request: TokenRequest) {
+    let Ok(global) = ProvidesBoundGlobal::<XdgActivationV1, 1>::bound_global(activation) else {
+        return;
+    };
+    let token = global.get_activation_token(qh, request);
+    let Some(request) = token.data::<TokenRequest>() else {
+        return;
+    };
+    if let Some(app_id) = &request.app_id {
+        token.set_app_id(app_id.clone());
+    }
+    if let Some((seat, serial)) = &request.seat_and_serial {
+        token.set_serial(*serial, seat);
+    }
+    token.set_surface(&request.surface);
+    token.commit();
+}
+
+impl Dispatch2<XdgActivationTokenV1, App> for TokenRequest {
+    fn event(
+        &self,
+        state: &mut App,
+        proxy: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            if let Some(launcher) = &self.launcher {
+                let mut command = launcher.lock().unwrap_or_else(PoisonError::into_inner);
+                command
+                    .env("XDG_ACTIVATION_TOKEN", &token)
+                    .env("DESKTOP_STARTUP_ID", &token);
+                spawn_launcher(&mut command);
+            } else if let Some(activation) = &state.shared.activation {
+                activation.activate::<App>(&self.surface, token);
+            }
+            proxy.destroy();
         }
     }
 }
