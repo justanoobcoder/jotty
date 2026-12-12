@@ -127,11 +127,20 @@ impl ViMode {
     pub fn scroll(&mut self, lines: isize, screen: &Screen) {
         let top = top(screen);
         self.cursor.line = (self.cursor.line - lines).max(top);
+        // An anchor that scrolled out of the history has no text left.
         if let Some((_, anchor)) = &mut self.visual {
-            anchor.line = (anchor.line - lines).max(top);
+            anchor.line -= lines;
+            if anchor.line < top {
+                self.visual = None;
+            }
         }
         // The line it is on now may be shorter.
         self.clamp(screen);
+    }
+
+    /// Leaves visual mode, for when the text under the anchor has moved.
+    pub fn end_visual(&mut self) {
+        self.visual = None;
     }
 
     /// Moves the cursor to `p` (a search match), within bounds.
@@ -216,7 +225,14 @@ impl ViMode {
                 Some(selection) => {
                     // As in vim, the cursor goes to the start of what was
                     // yanked and visual mode ends.
-                    self.cursor = selection.range().0;
+                    self.cursor = match self.visual {
+                        // The top-left corner, not the first cell in reading order.
+                        Some((Visual::Block, anchor)) => Point {
+                            line: selection.range().0.line,
+                            col: anchor.col.min(self.cursor.col),
+                        },
+                        _ => selection.range().0,
+                    };
                     self.visual = None;
                     return Outcome::Yank(selection.text(screen));
                 }
@@ -756,5 +772,26 @@ mod tests {
         assert_eq!(vi.cursor, p(-1, 0));
         vi.scroll(10, t.screen());
         assert_eq!(vi.cursor, p(-2, 0));
+    }
+
+    #[test]
+    fn scrolling_the_anchor_out_of_the_history_ends_visual_mode() {
+        let t = terminal();
+        let mut vi = ViMode::new(p(0, 0));
+        press(&mut vi, &t, "v");
+        vi.scroll(2, t.screen());
+        assert_eq!(vi.visual(), Some(Visual::Char));
+        vi.scroll(1, t.screen());
+        assert_eq!(vi.visual(), None);
+    }
+
+    #[test]
+    fn block_yank_puts_the_cursor_on_the_top_left_corner() {
+        let t = terminal();
+        let mut vi = ViMode::new(p(0, 3));
+        vi.key(t.screen(), Key::Ctrl('v'));
+        press(&mut vi, &t, "jjhh");
+        press(&mut vi, &t, "y");
+        assert_eq!(vi.cursor, p(0, 1));
     }
 }

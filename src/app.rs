@@ -1122,6 +1122,10 @@ impl TermWindow {
             self.shift_mark = None;
             self.file_marks.clear();
             self.cancel_fs_wait();
+            // The anchor would keep its old coordinates.
+            if let Some(vi) = &mut self.vi {
+                vi.end_visual();
+            }
         }
         self.vi_refresh();
         self.request_redraw();
@@ -1565,6 +1569,8 @@ impl TermWindow {
                 if same_buffer {
                     vi.scroll(delta, screen);
                 } else {
+                    // The anchor's text is on the other screen.
+                    vi.end_visual();
                     vi.move_to(vi.cursor, screen);
                 }
             }
