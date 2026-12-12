@@ -2976,6 +2976,8 @@ impl Screen {
         let command_start = self.command_start.take();
         let (title, title_changed) = (self.title.take(), self.title_changed);
         let bell = self.bell;
+        // The window tells synchronized updates apart by this number.
+        let synchronized_updates = self.synchronized_updates;
         *self = Screen::new(self.cols, self.rows, scrollback);
         self.set_default_colors(default_colors);
         self.set_default_cursor_style(default_cursor_style);
