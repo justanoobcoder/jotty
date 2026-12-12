@@ -76,8 +76,8 @@ running build, so only the latest of a burst gets cached. The free cache
 holds 5 GB; when full, Cachix drops the least recently used paths, which
 only costs a rebuild to someone pinned to an old commit.
 
-Pushes that touch only Markdown, `.gitignore`, `packaging/`, `scripts/`
-or the release workflow skip CI (`paths-ignore`), so `cachix` lags behind
+Pushes that touch only Markdown, `.gitignore`, `packaging/`, `scripts/`,
+`site/` or the release and pages workflows skip CI (`paths-ignore`), so `cachix` lags behind
 them until the next build, which is harmless: the package's `src` holds
 only `Cargo.toml`, `Cargo.lock`, `LICENSE`, `THIRD-PARTY-LICENSES`,
 `src/`, `extra/` and `docs/config.example.toml`. A file the build reads
@@ -148,6 +148,12 @@ always builds the latest commit, and AUR helpers find new commits with
 `--devel`. A change to the PKGBUILDs between releases is pushed by hand,
 with `pkgrel` bumped.
 
+The `pkgver` and checksums in the repository's AUR PKGBUILDs are
+placeholders that the release job fills in on its clone of the AUR, so
+they lag behind. A hand push between releases must take `pkgver` and the
+checksums from the AUR's current PKGBUILD, not from the repository, or it
+would move AUR users back to an older release.
+
 The job needs the `AUR_SSH_PRIVATE_KEY` secret, the private half of an SSH
 key added to the maintainer's AUR account. The first push of each package,
 which creates it on the AUR, is done by hand:
@@ -189,9 +195,16 @@ The tests don't need a compositor, GPU or display:
 | `watch.rs` | Noticing a config file replaced by rename, ignoring other files, parsing inotify events |
 | `links.rs`, `search.rs` | URL and hyperlink detection, trimming, wrapped lines, configured patterns; finding matches in both directions |
 | `config.rs`, `cli.rs`, `selection.rs` | Parsing, validation, selection text, words, lines, following output |
+| `instance.rs` | The request encoding, the socket path per display and config, the lock, the server and its replies |
+| `drop.rs`, `percent.rs` | Quoting dropped files and decoding `file://` URIs |
+| `hints.rs`, `vi.rs`, `file_marks.rs` | Hint targets and labels, vi mode motions and yanking, marks on dropped or dragged files |
+| `editor.rs`, `keybinds.rs`, `terminfo.rs` | Choosing the editor and its arguments, parsing and matching key bindings, finding the terminfo entry |
+| `settings/` | The settings editor: the schema, parsing and formatting values, the TUI, saving the overrides file, the Nix output |
+| `renderer/label.rs`, `terminal/icon.rs`, `terminal/strings.rs` | Blending label pixels, decoding notification icons, interning strings |
 
-The Wayland and GL glue (`app.rs`, `renderer/gl.rs`) is tested by running
-jotty, as described next.
+The pure parts of `app.rs` (notices, exit codes, drag labels, the
+smallest window size) have unit tests. The Wayland and GL glue (`app.rs`,
+`renderer/gl.rs`) is tested by running jotty, as described next.
 
 ## Running jotty headless
 
@@ -215,6 +228,9 @@ EOF
 nix shell nixpkgs#sway nixpkgs#grim nixpkgs#wtype -c \
   scripts/headless.sh -a /tmp/actions.sh shot.png -- ./target/debug/jotty
 ```
+
+`-w SECONDS` sets how long jotty runs after the actions, before the
+screenshot (default 2).
 
 Put the whole input sequence in a single `wtype` call (use `-s` for pauses).
 Each `wtype` process creates and removes a virtual keyboard, and the keys it
