@@ -1137,20 +1137,45 @@ fn draw_label(
         ch,
         theme.foreground,
     );
-    let mut col = start + 1;
+    draw_text(
+        batch,
+        glyphs,
+        text,
+        (Style::Bold, theme.background),
+        start + 1..cols,
+        (frame.origin.0 as f32, py, cw),
+    );
+}
+
+/// Draws `text` from column `cols.start`, stopping before it would pass
+/// `cols.end`, with the left edge of column 0 and the top and cell width in
+/// `(x0, y, cw)`. Returns the column after the last character drawn.
+fn draw_text(
+    batch: &mut Batch,
+    glyphs: &mut impl GlyphCache,
+    text: &str,
+    (style, color): (Style, Rgb),
+    cols: Range<usize>,
+    (x0, y, cw): (f32, f32, f32),
+) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    let mut col = cols.start;
     for c in text.chars() {
-        let w = c.width().unwrap_or(0);
-        if w == 0 {
+        let width = c.width().unwrap_or(0);
+        if width == 0 {
             continue;
         }
-        if col + w > cols {
+        if col + width > cols.end {
             break;
         }
-        if let Some(glyph) = glyphs.glyph(c, Style::Bold, w == 2) {
-            batch.glyph(x(col), py, &glyph, theme.background);
+        if c != ' '
+            && let Some(glyph) = glyphs.glyph(c, style, width == 2)
+        {
+            batch.glyph(x0 + col as f32 * cw, y, &glyph, color);
         }
-        col += w;
+        col += width;
     }
+    col
 }
 
 /// Draws a dialog's `lines`, the first in bold, centered in a box in the
@@ -1193,23 +1218,16 @@ fn draw_dialog(
 
     for (i, line) in shown.take(box_rows).enumerate() {
         let style = if i == 0 { Style::Bold } else { Style::Regular };
-        let mut col = left + box_cols.saturating_sub(width(line)) / 2;
-        for c in line.chars() {
-            let w = c.width().unwrap_or(0);
-            if w == 0 {
-                continue;
-            }
-            if col + w > left + box_cols {
-                break;
-            }
-            if c != ' '
-                && let Some(glyph) = glyphs.glyph(c, style, w == 2)
-            {
-                let row = top + i + usize::from(roomy);
-                batch.glyph(x(col), y(row), &glyph, theme.foreground);
-            }
-            col += w;
-        }
+        let col = left + box_cols.saturating_sub(width(line)) / 2;
+        let row = top + i + usize::from(roomy);
+        draw_text(
+            batch,
+            glyphs,
+            line,
+            (style, theme.foreground),
+            col..left + box_cols,
+            (frame.origin.0 as f32, y(row), cw),
+        );
     }
 }
 
@@ -1223,28 +1241,19 @@ fn draw_search_bar(
     m: CellMetrics,
     glyphs: &mut impl GlyphCache,
 ) {
-    use unicode_width::UnicodeWidthChar;
     let screen = frame.screen;
     let (cw, ch) = (m.width as f32, m.height as f32);
     let x = |col: usize| frame.origin.0 as f32 + col as f32 * cw;
     let py = frame.origin.1 as f32 + (screen.rows() - 1) as f32 * ch;
     batch.rect(x(0), py, screen.cols() as f32 * cw, ch, theme.foreground);
-    let mut col = 0;
-    for c in text.chars() {
-        let width = c.width().unwrap_or(0);
-        if width == 0 {
-            continue;
-        }
-        if col + width > screen.cols() {
-            return;
-        }
-        if c != ' '
-            && let Some(glyph) = glyphs.glyph(c, Style::Regular, width == 2)
-        {
-            batch.glyph(x(col), py, &glyph, theme.background);
-        }
-        col += width;
-    }
+    let col = draw_text(
+        batch,
+        glyphs,
+        text,
+        (Style::Regular, theme.background),
+        0..screen.cols(),
+        (frame.origin.0 as f32, py, cw),
+    );
     if col < screen.cols() {
         let beam = beam_width(m.stroke as f32);
         batch.rect(x(col), py, beam, ch, theme.background);
