@@ -6,6 +6,7 @@ Comment=An opinionated Wayland terminal emulator
 Exec=jotty
 Icon=jotty
 Terminal=false
+StartupNotify=true
 Categories=System;TerminalEmulator;
 Keywords=shell;prompt;command;commandline;terminal;
 StartupWMClass=jotty
