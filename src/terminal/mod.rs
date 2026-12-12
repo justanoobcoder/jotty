@@ -2743,10 +2743,13 @@ impl Screen {
             return;
         }
         self.alt_active = on;
+        if on {
+            // Whatever the program before set is not for this one.
+            self.keyboard[1] = KeyboardFlags::default();
+        }
         if on && clear {
             self.erase_rows(0, self.rows);
             self.graphics[1].clear_all();
-            self.keyboard[1] = KeyboardFlags::default();
         }
         if !on {
             // Nothing shows the alternate screen's images again before the
