@@ -136,7 +136,9 @@ Glyphs that stick out of the cell by more than a pixel (such as ♥ in some
 fonts) are shrunk to fit. The fallback order for a missing character is
 the regular face, the `fallback` families, a font fontconfig considers like
 `family` (DejaVu Sans Mono rather than DejaVu Sans), then any installed
-font that has it. Box drawing, block elements, braille, the triangles
+font that has it. Each new character may cost one blocking fontconfig
+lookup per configured family ranked above the face that ends up used (the
+result is cached per character). Box drawing, block elements, braille, the triangles
 `◢◣◤◥`, the half discs `◖◗` and `⯊⯋`, and the Symbols for
 Legacy Computing are drawn procedurally.
 
