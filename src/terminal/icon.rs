@@ -215,7 +215,11 @@ fn decode_gif(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let frame_width = usize::from(frame.width);
     // The part of the frame inside the canvas.
     let columns = (u32::from(frame.width)).min(width.saturating_sub(left)) as usize;
-    let rows = (u32::from(frame.height)).min(height.saturating_sub(top)) as usize;
+    let rows = if columns == 0 {
+        0
+    } else {
+        (u32::from(frame.height)).min(height.saturating_sub(top)) as usize
+    };
     for y in 0..rows {
         let from = y * frame_width * 4;
         let Some(src) = frame.buffer.get(from..from + columns * 4) else {
@@ -365,5 +369,20 @@ mod tests {
         assert_eq!(at(1, 1), [9, 8, 7, 255]);
         assert_eq!(at(2, 2), [9, 8, 7, 255]);
         assert_eq!(at(3, 3)[3], 0);
+    }
+
+    #[test]
+    fn ignores_a_gif_frame_outside_the_image() {
+        let mut out = Vec::new();
+        {
+            let mut encoder = gif::Encoder::new(&mut out, 10, 10, &[]).unwrap();
+            let mut frame = gif::Frame::from_palette_pixels(1, 1, [0], [9, 8, 7], None);
+            frame.left = 50;
+            frame.top = 9;
+            encoder.write_frame(&frame).unwrap();
+        }
+        let icon = decode(&out).unwrap();
+        assert_eq!((icon.width, icon.height), (10, 10));
+        assert!(icon.rgba.iter().all(|&b| b == 0));
     }
 }
