@@ -3294,3 +3294,17 @@ fn feed_throughput() {
         );
     }
 }
+
+#[test]
+fn insert_mode_in_right_half_of_wide_char_leaves_no_orphan_spacer() {
+    let mut t = term(10, 2);
+    t.feed("中\x1b[1;2H\x1b[4hab".as_bytes());
+    assert_eq!(lines(&t), [" ab", ""]);
+}
+
+#[test]
+fn ich_in_right_half_of_wide_char_leaves_no_orphan_spacer() {
+    let mut t = term(10, 2);
+    t.feed("中\x1b[1;2H\x1b[@\x1b[1;2Hab".as_bytes());
+    assert_eq!(lines(&t), [" ab", ""]);
+}

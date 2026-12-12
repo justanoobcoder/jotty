@@ -2282,6 +2282,9 @@ impl Screen {
             .contains(Flags::WIDE_SPACER)
         {
             self.split_wide(row, col);
+            // The spacer must not move on alone.
+            let blank = Cell::blank(&self.cursor.template);
+            self.grid_mut().rows[row].cells_mut()[col] = blank;
         }
         let blank = Cell::blank(&self.cursor.template);
         let cols = self.cols;
