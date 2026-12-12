@@ -40,7 +40,7 @@ pub fn find_wrapping(
                 col: usize::MAX,
             },
             Direction::Newer => Point {
-                line: -(screen.grid().history.len() as isize),
+                line: screen.first_line(),
                 col: 0,
             },
         };
@@ -87,7 +87,7 @@ fn find_until(
     let before = |p: Point| p < from || (inclusive && p == from);
     let after = |p: Point| p > from || (inclusive && p == from);
 
-    let top = -(screen.grid().history.len() as isize);
+    let top = screen.first_line();
     let bottom = screen.rows() as isize - 1;
     let mut line = from.line.clamp(top, bottom);
     loop {

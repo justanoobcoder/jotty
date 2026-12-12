@@ -312,7 +312,7 @@ impl ViMode {
 
 /// The first line of the history.
 fn top(screen: &Screen) -> isize {
-    -(screen.grid().history.len() as isize)
+    screen.first_line()
 }
 
 fn cell_flags(screen: &Screen, p: Point) -> Flags {

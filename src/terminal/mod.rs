@@ -1061,13 +1061,19 @@ impl Screen {
         }
     }
 
+    /// The first line of the history, in `row_at` numbering.
+    #[must_use]
+    pub fn first_line(&self) -> isize {
+        -(self.grid().history.len() as isize)
+    }
+
     /// The lines of the command output that `line` belongs to, inclusive,
     /// found through the shell's OSC 133 marks. Trailing blank lines are
     /// left out. Without a `C` mark, the output is taken to start after the
     /// command line (`B`).
     #[must_use]
     pub fn command_output(&self, line: isize) -> Option<(isize, isize)> {
-        let top = -(self.grid().history.len() as isize);
+        let top = self.first_line();
         let mark_at = |l: isize| self.row_at(l).and_then(|r| r.mark);
         let (marked, mark) = (top..=line)
             .rev()
@@ -1089,7 +1095,7 @@ impl Screen {
     #[must_use]
     pub fn last_command_output(&self) -> Option<(isize, isize)> {
         let prompt = self.prompt_above(self.cursor.row as isize + 1)?;
-        let top = -(self.grid().history.len() as isize);
+        let top = self.first_line();
         let (marked, mark) = (top..prompt)
             .rev()
             .find_map(|l| self.row_at(l)?.mark.map(|m| (l, m)))?;
@@ -1188,7 +1194,7 @@ impl Screen {
     /// instead of `A`. Such a row starts a prompt unless the nearest marked
     /// row above it holds that prompt's `A`.
     fn prompt_above(&self, line: isize) -> Option<isize> {
-        let top = -(self.grid().history.len() as isize);
+        let top = self.first_line();
         let mut marked = (top..line)
             .rev()
             .filter_map(|l| self.row_at(l)?.mark.map(|m| (l, m)));
@@ -1209,7 +1215,7 @@ impl Screen {
     /// The first line of the nearest prompt that starts below `line`, as
     /// [`Screen::prompt_above`] finds them.
     fn prompt_below(&self, line: isize) -> Option<isize> {
-        let top = -(self.grid().history.len() as isize);
+        let top = self.first_line();
         let mark_at = |l: isize| self.row_at(l).and_then(|r| r.mark);
         // The mark that a prompt starting just below `line` would follow.
         let mut above = (top..=line).rev().find_map(mark_at);
