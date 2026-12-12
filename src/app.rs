@@ -1155,8 +1155,11 @@ impl TermWindow {
         screen.resize(cols, rows);
         // The redraw below shows the change; only output needs
         // `after_output`, and a change left pending would keep the search
-        // matches from being cached until the next output.
-        screen.take_dirty();
+        // matches from being cached until the next output. A hovered link
+        // moved with the text, though: the next output looks for it again.
+        if same_grid || self.hovered_link.is_none() {
+            screen.take_dirty();
+        }
         // The pixel size of the grid, from which programs work out the
         // cell size for images.
         let size = window_size(cols, rows, cell);
@@ -1168,9 +1171,9 @@ impl TermWindow {
         if !same_grid {
             self.selection = None;
             self.hints = None;
-            // Its coordinates are stale after a reflow; the next pointer
-            // motion finds it again.
-            self.hovered_link = None;
+            // The text under the pointer moved: the next motion looks
+            // for a link again, even within the same cell.
+            self.hover_cell = None;
             // The reflowed text may match what didn't match before.
             if let Some(search) = &mut self.search {
                 search.failed = None;
