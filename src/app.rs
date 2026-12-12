@@ -13,7 +13,7 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::background_effect::{BackgroundEffectHandler, BackgroundEffectState};
@@ -798,6 +798,23 @@ fn links_detector(config: &Config) -> Detector {
 /// The patterns that hints label besides links, from `config`.
 fn hint_patterns(config: &Config) -> Patterns {
     Patterns::try_new(&config.hints.regex).expect("checked by Config::check")
+}
+
+/// Starts a link's launcher, and reaps it in the background so that it
+/// doesn't linger as a zombie.
+fn spawn_launcher(command: &mut Command) {
+    let program = command.get_program().to_string_lossy().into_owned();
+    match command.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) if !status.success() => {
+                    log::warn!("{program} failed to open the link: {status}")
+                }
+                _ => {}
+            });
+        }
+        Err(e) => log::warn!("cannot run {program}: {e}"),
+    }
 }
 
 /// The size of a grid of `cols` by `rows` cells, in the cells and in pixels.
@@ -2310,7 +2327,7 @@ impl TermWindow {
         match (action, &link) {
             (HintAction::Open | HintAction::Default, Some(link)) => {
                 self.end_hints();
-                self.open_link(link);
+                self.open_link(shared, link);
             }
             (HintAction::Open, None) => {
                 self.show_notice("Can't open this".into());
@@ -3281,8 +3298,10 @@ impl TermWindow {
     }
 
     /// Opens a link with its launcher (its file kind's, or else
-    /// `url.launcher`), without waiting for it.
-    fn open_link(&self, link: &Link) {
+    /// `url.launcher`), without waiting for it. The launcher gets a fresh
+    /// activation token if the compositor can issue one, so that the
+    /// window it opens may take the focus.
+    fn open_link(&self, shared: &Shared, link: &Link) {
         let target = &link.target;
         let launcher = link
             .kind
@@ -3300,26 +3319,29 @@ impl TermWindow {
         log::info!("opening {target}");
         // Browsers print noise on startup (Chromium's "zygote" errors when
         // an instance is already running); only the exit status matters.
-        let child = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(args)
             .arg(target)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
-        match child {
-            // Reap it in the background so it doesn't linger as a zombie.
-            Ok(mut child) => {
-                let program = program.clone();
-                std::thread::spawn(move || match child.wait() {
-                    Ok(status) if !status.success() => {
-                        log::warn!("{program} failed to open the link: {status}")
-                    }
-                    _ => {}
-                });
-            }
-            Err(e) => log::warn!("cannot run {program}: {e}"),
-        }
+            // Jotty's own were spent on its window.
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .env_remove("DESKTOP_STARTUP_ID");
+        let (Some(activation), Some(seat)) = (&shared.activation, shared.seat()) else {
+            return spawn_launcher(&mut command);
+        };
+        // The launcher starts once the token arrives.
+        activation.request_token(
+            &self.qh,
+            RequestData {
+                app_id: Some(self.app_id.clone()),
+                seat_and_serial: Some((seat, shared.last_serial)),
+                surface: Some(self.window.wl_surface().clone()),
+                udata: Some(Mutex::new(command)),
+            },
+        );
     }
 
     /// Whether pointer events go to the program: it asked for them, and
@@ -3743,7 +3765,7 @@ impl TermWindow {
                     app_id: Some(self.app_id.clone()),
                     seat_and_serial: None,
                     surface: Some(self.window.wl_surface().clone()),
-                    udata: (),
+                    udata: None,
                 },
             );
         }
@@ -5425,7 +5447,7 @@ impl TermWindow {
                 let ctrl_press = self.ctrl_press.take();
                 let ctrl_pressed = ctrl_press.is_some();
                 if let Some(link) = ctrl_press.and_then(|press| press.link) {
-                    self.open_link(&link);
+                    self.open_link(shared, &link);
                 }
                 self.selecting = false;
                 if let Some(selection) = self.selection.filter(|s| s.is_empty()) {
@@ -5738,9 +5760,18 @@ impl DataOfferHandler for App {
 }
 
 impl ActivationHandler for App {
-    type RequestUdata = ();
+    /// The launcher of a link to start with the token, if that is what
+    /// the token was asked for.
+    type RequestUdata = Option<Mutex<Command>>;
 
-    fn new_token(&mut self, token: String, data: &RequestData<()>) {
+    fn new_token(&mut self, token: String, data: &RequestData<Self::RequestUdata>) {
+        if let Some(launcher) = &data.udata {
+            let mut command = launcher.lock().unwrap_or_else(PoisonError::into_inner);
+            command
+                .env("XDG_ACTIVATION_TOKEN", &token)
+                .env("DESKTOP_STARTUP_ID", &token);
+            return spawn_launcher(&mut command);
+        }
         if let (Some(activation), Some(surface)) = (&self.shared.activation, &data.surface) {
             activation.activate::<App>(surface, token);
         }
@@ -5951,6 +5982,21 @@ impl Shared {
 
     /// Whether events of `keyboard` are to be handled: not those of a
     /// keyboard released by `renew_keyboard`, still queued.
+    /// The seat of the pointer, or else of the keyboard.
+    fn seat(&self) -> Option<WlSeat> {
+        let pointer = self
+            .pointer
+            .as_ref()
+            .and_then(|p| p.pointer().data::<PointerData<()>>())
+            .map(|data| data.seat().clone());
+        pointer.or_else(|| {
+            self.keyboard
+                .as_ref()
+                .and_then(|k| k.data::<KeyboardData<App, ()>>())
+                .map(|data| data.seat().clone())
+        })
+    }
+
     fn is_current_keyboard(&self, keyboard: &WlKeyboard) -> bool {
         self.keyboard.as_ref() == Some(keyboard)
     }
