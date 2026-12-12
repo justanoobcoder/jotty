@@ -14,7 +14,7 @@ repeat once per cell, so a curly underline is a continuous wave. Colors are reso
 ramp, bold-is-bright, dim, inverse, hidden, selection and block cursor.
 
 Glyphs come through the `GlyphCache` trait. Tests pass in a fake
-implementation; at run time `atlas::Atlas` provides one that rasterizes on
+implementation; at run time `atlas::Cache` (from `Atlas::cache`) provides one that rasterizes on
 first use, places the bitmap in an atlas image (coverage for text, RGBA
 for color emoji), and hands it to the backend to store (a texture upload,
 or a copy into memory). Cells with a grapheme cluster ask for the whole
@@ -33,7 +33,7 @@ clipped to the grid.
 
 **2. Drawing** (`renderer::gl`) uploads the batch into one vertex buffer and
 draws it with `glDrawArrays`, split only at image quads (see below). A vertex has position, texture coordinate, color,
-and a mode (solid, glyph, or color glyph). A single shader handles all
+and a mode (solid, glyph, color glyph, or image). A single shader handles all
 modes, writing premultiplied alpha. The EGL config has an alpha channel, so the
 compositor blends the window: the clear color is the background at
 `window.opacity`, and colored cell backgrounds use the same alpha when
@@ -137,7 +137,8 @@ fonts) are shrunk to fit. The fallback order for a missing character is
 the regular face, the `fallback` families, a font fontconfig considers like
 `family` (DejaVu Sans Mono rather than DejaVu Sans), then any installed
 font that has it. Box drawing, block elements, braille, the triangles
-`◢◣◤◥` and the Symbols for Legacy Computing are drawn procedurally.
+`◢◣◤◥`, the half discs `◖◗` and `⯊⯋`, and the Symbols for
+Legacy Computing are drawn procedurally.
 
 **Frame pacing.** `eglSwapInterval(0)` keeps `eglSwapBuffers` from blocking.
 Each draw first requests a `wl_surface.frame` callback, and new content only

@@ -1,6 +1,7 @@
-//! The glyph atlas: glyph bitmaps packed into one single-channel image,
-//! rasterized on demand while a frame is built. Where the pixels live (a GL
-//! texture or plain memory) is up to the renderer.
+//! The glyph atlas: glyph bitmaps packed into two images, a single-channel
+//! one for coverage (text) and an RGBA one for color emoji, rasterized on
+//! demand while a frame is built. Where the pixels live (a GL texture or
+//! plain memory) is up to the renderer.
 
 use std::hash::BuildHasher;
 use std::rc::Rc;
@@ -24,7 +25,8 @@ pub struct Packer {
     shelf_height: u32,
 }
 
-/// Gap between glyphs so linear filtering never samples a neighbor.
+/// Gap between glyphs, so that a glyph never touches its neighbor's pixels
+/// (both atlases are sampled 1:1 without filtering).
 const PADDING: u32 = 1;
 
 impl Packer {

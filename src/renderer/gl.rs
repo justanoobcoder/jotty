@@ -632,7 +632,7 @@ impl Drop for Renderer {
             log::debug!("{e}; leaving the GL objects to the context's destruction");
             return;
         }
-        // SAFETY: the context is current, and the quads drawn were uploaded above.
+        // SAFETY: the context is current (made so above) and owns the objects deleted here.
         unsafe {
             self.gl.delete_texture(self.texture);
             self.gl.delete_texture(self.color_texture);
