@@ -132,9 +132,9 @@ fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), &'static str> {
         _ => return Err("unsupported PNG color type"),
     };
     for px in rgba.as_chunks_mut::<4>().0 {
-        let a = u32::from(px[3]);
+        let a = px[3];
         for c in &mut px[..3] {
-            *c = ((u32::from(*c) * a + 127) / 255) as u8;
+            *c = crate::color::premultiply_channel(*c, a);
         }
     }
     Ok((info.width, info.height, rgba))

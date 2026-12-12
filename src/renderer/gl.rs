@@ -12,6 +12,7 @@ use wayland_egl::WlEglSurface;
 
 use super::atlas::{ATLAS_SIZE, Atlas, COLOR_ATLAS_SIZE};
 use super::{Frame, Glyphs, Layers, Theme, VERTEX_FLOATS};
+use crate::color::premultiply_channel;
 use crate::font::{Fonts, Glyph};
 use crate::terminal::graphics::Image;
 
@@ -316,18 +317,25 @@ unsafe fn create_texture(
 /// # Safety
 /// The GL context of `gl` must be current on this thread.
 unsafe fn upload_image(gl: &glow::Context, image: &Image) -> Result<Texture, String> {
+    if image.pixels.len() != image.width as usize * image.height as usize * 4 {
+        return Err("image size does not match its pixels".into());
+    }
     let premultiplied: Vec<u8> = image
         .pixels
         .as_chunks::<4>()
         .0
         .iter()
         .flat_map(|&[r, g, b, a]| {
-            let pre = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
-            [pre(r), pre(g), pre(b), a]
+            [
+                premultiply_channel(r, a),
+                premultiply_channel(g, a),
+                premultiply_channel(b, a),
+                a,
+            ]
         })
         .collect();
     // SAFETY: the caller's GL context is current; `image.pixels` holds width × height RGBA
-    // pixels, which `decode` checked, and so does `premultiplied`.
+    // pixels, as checked above, and so does `premultiplied`.
     unsafe {
         let texture = gl.create_texture()?;
         gl.active_texture(glow::TEXTURE2);

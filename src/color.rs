@@ -27,6 +27,13 @@ impl Rgb {
     }
 }
 
+/// A color channel `c` scaled by the alpha `a` (0-255), rounded: the
+/// premultiplied form that blending and filtering need.
+#[must_use]
+pub fn premultiply_channel(c: u8, a: u8) -> u8 {
+    ((u32::from(c) * u32::from(a) + 127) / 255) as u8
+}
+
 impl From<Rgb> for String {
     fn from(color: Rgb) -> String {
         color.to_string()

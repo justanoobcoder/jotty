@@ -4,7 +4,8 @@
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::color::Rgb;
+use super::software::blend_premultiplied;
+use crate::color::{Rgb, premultiply_channel};
 use crate::font::{Fonts, Glyph, Style};
 
 /// An image of a line of text, in premultiplied BGRA (`wl_shm`'s
@@ -85,9 +86,8 @@ impl Label {
 
     /// Mixes `color` into the pixel at `(x, y)` by `coverage`.
     fn blend(&mut self, x: i32, y: i32, color: Rgb, coverage: u8) {
-        let a = u32::from(coverage);
         // Rounded, as the CPU renderer does.
-        let premultiplied = |c: u8| ((u32::from(c) * a + 127) / 255) as u8;
+        let premultiplied = |c: u8| premultiply_channel(c, coverage);
         self.over(
             x,
             y,
@@ -107,10 +107,7 @@ impl Label {
             return;
         }
         let i = ((y as u32 * self.width + x as u32) * 4) as usize;
-        let keep = 255 - u32::from(src[3]);
-        for (dst, src) in self.pixels[i..i + 4].iter_mut().zip(src) {
-            *dst = (u32::from(src) + (u32::from(*dst) * keep + 127) / 255).min(255) as u8;
-        }
+        blend_premultiplied(&mut self.pixels[i..i + 4], &src);
     }
 }
 

@@ -17,6 +17,7 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 use super::atlas::{ATLAS_SIZE, Atlas, COLOR_ATLAS_SIZE};
 use super::{Batch, Frame, Glyphs, Layers, Theme, VERTEX_FLOATS};
+use crate::color::premultiply_channel;
 use crate::font::{Fonts, Glyph};
 use crate::terminal::graphics::Image;
 
@@ -437,7 +438,7 @@ fn paint_image(
                 // Most images are opaque: nothing to blend.
                 255 => pixel.copy_from_slice(&[b, g, r, a]),
                 _ => {
-                    let pre = |c: u8| ((u32::from(c) * u32::from(a) + 127) / 255) as u8;
+                    let pre = |c: u8| premultiply_channel(c, a);
                     blend_premultiplied(pixel, &[pre(b), pre(g), pre(r), a]);
                 }
             }
@@ -446,7 +447,7 @@ fn paint_image(
 }
 
 /// Draws a premultiplied color over a premultiplied pixel.
-fn blend_premultiplied(pixel: &mut [u8], src: &[u8]) {
+pub(super) fn blend_premultiplied(pixel: &mut [u8], src: &[u8]) {
     let keep = 255 - u32::from(src[3]);
     for (dst, &s) in pixel.iter_mut().zip(src) {
         *dst = (u32::from(s) + (u32::from(*dst) * keep + 127) / 255).min(255) as u8;
