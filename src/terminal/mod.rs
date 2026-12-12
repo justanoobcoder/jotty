@@ -1985,15 +1985,16 @@ impl Screen {
         // Positions of the last printed character are stale.
         self.last_printed = None;
         self.cluster_start = None;
+        // The primary screen's cursor row, wherever the cursor is now.
+        let cursor_row = |s: &Screen| {
+            if s.alt_active {
+                s.saved[0].map_or(0, |c| c.cursor.row)
+            } else {
+                s.cursor.row
+            }
+        };
         if cols != self.cols {
             // Images stay by the primary cursor, as the text near it does.
-            let cursor_row = |s: &Screen| {
-                if s.alt_active {
-                    s.saved[0].map_or(0, |c| c.cursor.row)
-                } else {
-                    s.cursor.row
-                }
-            };
             let before = cursor_row(self);
             self.reflow_primary(cols, rows);
             let delta = cursor_row(self) as i64 - before as i64;
@@ -2001,11 +2002,7 @@ impl Screen {
             let first = self.primary.scrolled as i64 - self.primary.history.len() as i64;
             self.graphics[0].clear(i64::MIN, first);
         } else {
-            let primary_row = if self.alt_active {
-                self.saved[0].map_or(0, |s| s.cursor.row)
-            } else {
-                self.cursor.row
-            };
+            let primary_row = cursor_row(self);
             let moved = self.primary.resize(cols, rows, primary_row);
             if !self.alt_active {
                 self.cursor.row = self.cursor.row.saturating_add_signed(moved);
