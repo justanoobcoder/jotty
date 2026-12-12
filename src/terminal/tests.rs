@@ -3328,3 +3328,17 @@ fn widening_adds_default_tab_stops_after_the_old_columns() {
     t.feed(b"\t");
     assert_eq!(t.screen().cursor(), (0, 16));
 }
+
+#[test]
+fn osc_9_and_777_notifications_drop_control_characters() {
+    let mut t = term(10, 1);
+    t.feed("\x1b]9;a\u{85}b\u{9b}c\x07".as_bytes());
+    t.feed("\x1b]777;notify;ti\u{90}tle;bo\u{9d}dy\x07".as_bytes());
+    assert_eq!(
+        t.screen_mut().take_notifications(),
+        [
+            NotifyRequest::Show(Notification::new(None, "a b c".into())),
+            NotifyRequest::Show(Notification::new(Some("ti tle".into()), "bo dy".into())),
+        ]
+    );
+}

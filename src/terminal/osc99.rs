@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::graphics::base64;
 use super::icon::IconData;
-use super::{MAX_NOTIFICATION_TEXT, Notification, Sound, Urgency, truncate};
+use super::{MAX_NOTIFICATION_TEXT, Notification, Sound, Urgency, clean, truncate};
 
 /// Notifications whose chunks are still coming; a new one past this drops
 /// the oldest.
@@ -363,14 +363,6 @@ fn name(value: &[u8]) -> Option<String> {
     let name = truncate(clean(&String::from_utf8_lossy(&decoded)), MAX_NAME_CHARS);
     let name = name.trim();
     (!name.is_empty()).then(|| name.to_owned())
-}
-
-/// Text without control characters, which the spec forbids and which
-/// would make a mess of the notification.
-fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
 }
 
 /// The freedesktop icon for one of the names every terminal must know.

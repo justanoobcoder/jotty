@@ -783,11 +783,7 @@ pub const MAX_TITLE_CHARS: usize = 256;
 /// A command line as a notification shows it: on one line, without
 /// control characters, and not too long.
 fn command_text(command: &str) -> Option<String> {
-    let command: String = command
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let command = truncate(command.trim().to_owned(), MAX_NOTIFICATION_TEXT);
+    let command = truncate(clean(command).trim().to_owned(), MAX_NOTIFICATION_TEXT);
     (!command.is_empty()).then_some(command)
 }
 
@@ -809,6 +805,14 @@ fn fields<'a>(params: &[&'a [u8]]) -> impl Iterator<Item = &'a [u8]> {
 /// A palette index in OSC 4 or 104.
 fn palette_index(text: &[u8]) -> Option<u8> {
     std::str::from_utf8(text).ok()?.parse().ok()
+}
+
+/// Text without control characters (C1 ones included, which arrive as
+/// UTF-8), which would make a mess of a notification.
+pub fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// The first `max_chars` characters of `s`.
@@ -1266,12 +1270,7 @@ impl Screen {
     }
 
     fn notify(&mut self, title: Option<&[u8]>, body: &[&[u8]]) {
-        let text = |s: &[u8]| {
-            truncate(
-                String::from_utf8_lossy(s).into_owned(),
-                MAX_NOTIFICATION_TEXT,
-            )
-        };
+        let text = |s: &[u8]| truncate(clean(&String::from_utf8_lossy(s)), MAX_NOTIFICATION_TEXT);
         let body = text(&body.join(&b';'));
         let title = title.map(text).filter(|t| !t.is_empty());
         if body.is_empty() && title.is_none() {
