@@ -5038,10 +5038,13 @@ impl KeyboardHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlKeyboard,
+        keyboard: &WlKeyboard,
         _: u32,
         event: KeyEvent,
     ) {
+        if !self.shared.is_current_keyboard(keyboard) {
+            return;
+        }
         self.key(event, KeyAction::Repeat);
     }
 
