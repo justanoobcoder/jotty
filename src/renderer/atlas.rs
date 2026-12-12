@@ -108,9 +108,10 @@ pub struct Atlas {
     /// repeat forever: the glyphs that don't fit go undrawn instead.
     retrying: bool,
     /// Glyphs that didn't fit when the screen needed more than the largest
-    /// image holds. They stay out until the atlas is cleared, so that the
-    /// same screen is drawn the same way every frame instead of clearing the
-    /// atlas again each time; a glyph not seen yet still gets a fresh start.
+    /// image holds. They are never allowed to clear the atlas again, so that
+    /// the same screen is built the same way every frame; they are drawn
+    /// once the room they need is free (after a clear, for one), and a
+    /// glyph not seen yet still gets a fresh start.
     dropped: HashSet<GlyphKey>,
     /// Changes whenever bitmaps at known positions may have changed.
     generation: u64,
@@ -239,15 +240,17 @@ impl<S: FnMut(u32, u32, u32, &Glyph)> Cache<'_, S> {
         if let Some(info) = self.atlas.glyphs.get(&key) {
             return *info;
         }
-        if self.atlas.dropped.contains(&key) {
-            return None;
-        }
+        let dropped = self.atlas.dropped.contains(&key);
         let Some(glyph) = make(self.fonts) else {
+            self.atlas.dropped.remove(&key);
             self.atlas.glyphs.insert(key, None);
             return None;
         };
-        let info = self.place(&glyph);
+        // A dropped glyph only gets the room that is left: it never makes
+        // the atlas overflow again, but it comes back once it fits.
+        let info = self.place(&glyph, /* may_overflow= */ !dropped);
         if info.is_some() {
+            self.atlas.dropped.remove(&key);
             self.atlas.glyphs.insert(key, info);
         } else {
             self.atlas.dropped.insert(key);
@@ -255,9 +258,13 @@ impl<S: FnMut(u32, u32, u32, &Glyph)> Cache<'_, S> {
         info
     }
 
-    fn place(&mut self, glyph: &Glyph) -> Option<GlyphInfo> {
+    fn place(&mut self, glyph: &Glyph, may_overflow: bool) -> Option<GlyphInfo> {
         let atlas = &mut *self.atlas;
-        let (x, y) = atlas.allocate(glyph.width, glyph.height, glyph.color)?;
+        let (x, y) = if may_overflow {
+            atlas.allocate(glyph.width, glyph.height, glyph.color)?
+        } else {
+            atlas.packer(glyph.color).alloc(glyph.width, glyph.height)?
+        };
         let side = atlas.packer(glyph.color).size();
         (self.store)(x, y, side, glyph);
         let size = side as f32;
@@ -368,6 +375,37 @@ mod tests {
             assert_eq!(frame(&mut atlas, &mut fonts), 1);
             assert_eq!(atlas.generation(), generation);
         }
+    }
+
+    /// Needs fonts installed; skipped (passes) where none are available.
+    #[test]
+    fn a_dropped_glyph_comes_back_once_it_fits() {
+        let fonts = {
+            let _lock = font::lock_fontconfig();
+            Fonts::try_new("monospace", &[], 16.0, /* ligatures= */ false)
+        };
+        let Ok(mut fonts) = fonts else {
+            eprintln!("no system fonts, skipping");
+            return;
+        };
+        let mut atlas = Atlas::new(32, 32, 32, 32);
+        let chars: Vec<char> = ('!'..='~').collect();
+        let drawn = |atlas: &mut Atlas, fonts: &mut Fonts| {
+            let mut cache = atlas.cache(fonts, |_, _, _, _| {});
+            let n = chars
+                .iter()
+                .filter(|&&c| cache.glyph(c, Style::Regular, false).is_some())
+                .count();
+            (n, atlas.take_overflowed())
+        };
+        while drawn(&mut atlas, &mut fonts).1 {}
+        let (full, _) = drawn(&mut atlas, &mut fonts);
+        assert!(full < chars.len() && !atlas.dropped.is_empty());
+        // Room frees up without a clear: the dropped glyphs return.
+        atlas.packer.clear();
+        let (n, overflowed) = drawn(&mut atlas, &mut fonts);
+        assert!(!overflowed);
+        assert!(n > full);
     }
 
     #[test]

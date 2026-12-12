@@ -374,7 +374,8 @@ nothing surprises you.
   repacked, then the frame is built again before it is drawn, which can
   cause a brief hitch with very large fonts or many scripts or emoji on
   screen. If the screen needs more than the largest atlas holds, the glyphs
-  that don't fit are left out until the screen changes or the font does.
+  that don't fit are left out, and tried again each frame, so they come
+  back as soon as there is room for them.
 - A frame that fails to draw is retried every 200 ms; the window closes
   after 50 failures in a row (10 seconds).
 - Windows of the same process share the font files, but each looks up
