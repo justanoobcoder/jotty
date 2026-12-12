@@ -6042,8 +6042,6 @@ impl Shared {
         }
     }
 
-    /// Whether events of `keyboard` are to be handled: not those of a
-    /// keyboard released by `renew_keyboard`, still queued.
     /// The seat of the pointer, or else of the keyboard.
     fn seat(&self) -> Option<WlSeat> {
         let pointer = self
@@ -6059,6 +6057,8 @@ impl Shared {
         })
     }
 
+    /// Whether events of `keyboard` are to be handled: not those of a
+    /// keyboard released by `renew_keyboard`, still queued.
     fn is_current_keyboard(&self, keyboard: &WlKeyboard) -> bool {
         self.keyboard.as_ref() == Some(keyboard)
     }
