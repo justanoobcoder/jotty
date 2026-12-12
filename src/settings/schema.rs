@@ -267,7 +267,7 @@ const STATIC: &[(&str, &str, Kind, &str)] = {
             "terminal",
             "term",
             Str,
-            "$TERM for the program; auto uses jotty's terminfo entry when installed.",
+            "$TERM for the program; auto uses jotty's terminfo entry when installed. Applies to new windows.",
         ),
         (
             "terminal",
@@ -477,7 +477,8 @@ impl Kind {
         use Kind::*;
         match self {
             Bool => "true or false (Enter toggles)".into(),
-            Float { min, max } => format!("number, {min}–{max}"),
+            // The limits are f32 in the config; show them without f64 noise.
+            Float { min, max } => format!("number, {}–{}", min as f32, max as f32),
             Int { min, max } => format!("whole number, {min}–{max}"),
             Str => "text".into(),
             OptStr => "text, or empty for the default".into(),
@@ -528,7 +529,10 @@ impl Kind {
                 let v: f64 = input
                     .parse()
                     .map_err(|_| format!("{input:?} is not a number"))?;
-                if !(min..=max).contains(&v) {
+                // Compare at the config's f32 precision, so a typed 0.1
+                // is not below the f32 limit 0.1.
+                let (min, max) = (min as f32, max as f32);
+                if !(min..=max).contains(&(v as f32)) {
                     return Err(format!("{v} is outside {min}–{max}"));
                 }
                 toml::Value::Float(v)
@@ -657,23 +661,27 @@ mod tests {
         // Palette entries are set through the TUI, which writes the list.
         let scalar_keys = keys(&defaults).into_iter().filter(|k| k.index.is_none());
         for key in scalar_keys {
-            let input: String = match key.kind {
-                Bool => "true".into(),
-                Float { min, .. } => min.to_string(),
-                Int { min, .. } => min.to_string(),
+            let inputs: Vec<String> = match key.kind {
+                Bool => vec!["true".into()],
+                // Typed as a decimal, like the user would.
+                Float { min, .. } => vec![(min as f32).to_string()],
+                Int { min, .. } => vec![min.to_string()],
                 // Labels need two characters to grow.
-                Str if key.dotted() == "hints.alphabet" => "xy".into(),
-                Str | OptStr => "x".into(),
-                Enum(values) => values[0].into(),
-                Color | OptColor => "#123456".into(),
-                StrList if key.section() == "keybinds" => "ctrl+shift+x, alt+F5".into(),
-                StrList => "a, b".into(),
+                Str if key.dotted() == "hints.alphabet" => vec!["xy".into()],
+                Str | OptStr => vec!["x".into()],
+                // Every listed value must be one the config accepts.
+                Enum(values) => values.iter().map(|v| (*v).into()).collect(),
+                Color | OptColor => vec!["#123456".into()],
+                StrList if key.section() == "keybinds" => vec!["ctrl+shift+x, alt+F5".into()],
+                StrList => vec!["a, b".into()],
             };
-            let value = key.kind.parse(&input).unwrap().unwrap();
-            let mut table = toml::Table::new();
-            super::super::set_path(&mut table, &key.path, value);
-            let parsed = Config::from_table(table);
-            assert!(parsed.is_ok(), "{}: {parsed:?}", key.dotted());
+            for input in inputs {
+                let value = key.kind.parse(&input).unwrap().unwrap();
+                let mut table = toml::Table::new();
+                super::super::set_path(&mut table, &key.path, value);
+                let parsed = Config::from_table(table);
+                assert!(parsed.is_ok(), "{} = {input}: {parsed:?}", key.dotted());
+            }
         }
     }
 
@@ -686,6 +694,13 @@ mod tests {
         };
         assert_eq!(float.parse("12").unwrap(), Some(toml::Value::Float(12.0)));
         assert!(float.parse("2").is_err());
+        let step = Float {
+            min: *config::FONT_SIZE_STEP.start() as f64,
+            max: *config::FONT_SIZE_STEP.end() as f64,
+        };
+        assert!(step.parse("0.1").is_ok());
+        assert!(step.parse("0.09").is_err());
+        assert_eq!(step.describe(), "number, 0.1–10");
         assert!(float.parse("nan").is_err());
         assert!(Int { min: 0, max: 5 }.parse("6").is_err());
         assert_eq!(OptColor.parse(" ").unwrap(), None);
