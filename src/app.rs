@@ -789,18 +789,12 @@ pub fn run(
 /// The link detector for the file kinds and URL patterns in `config`.
 fn links_detector(config: &Config) -> Detector {
     let kinds = config.files.extensions_by_precedence();
-    Detector::try_new(&kinds, &config.url.regex).unwrap_or_else(|e| {
-        log::error!("invalid url.regex, ignoring it: {e}");
-        Detector::try_new(&kinds, &[]).expect("the built-in patterns are valid")
-    })
+    Detector::try_new(&kinds, &config.url.regex).expect("checked by Config::check")
 }
 
 /// The patterns that hints label besides links, from `config`.
 fn hint_patterns(config: &Config) -> Patterns {
-    Patterns::try_new(&config.hints.regex).unwrap_or_else(|e| {
-        log::error!("invalid hints.regex, ignoring it: {e}");
-        Patterns::try_new(&[]).expect("the built-in patterns are valid")
-    })
+    Patterns::try_new(&config.hints.regex).expect("checked by Config::check")
 }
 
 /// The exit code that reports how the child ended, as a shell would.
@@ -4471,7 +4465,8 @@ impl App {
             .iter()
             .find(|(name, _)| name == "XDG_ACTIVATION_TOKEN")
             .and_then(|(_, token)| token.to_str())
-            .filter(|token| !token.is_empty())
+            // A NUL can't be sent to the compositor.
+            .filter(|token| !token.is_empty() && !token.contains('\0'))
             .map(String::from);
         let spawn = Spawn {
             command: request.command,

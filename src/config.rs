@@ -614,6 +614,17 @@ impl Config {
     /// rather than logged and ignored later.
     fn check(&self) -> Result<(), toml::de::Error> {
         use serde::de::Error;
+        // The compositor can't be sent a NUL.
+        for (key, text) in [
+            ("window.title", &self.window.title),
+            ("window.app_id", &self.window.app_id),
+        ] {
+            if text.contains('\0') {
+                return Err(toml::de::Error::custom(format!(
+                    "{key}: must not contain a NUL character"
+                )));
+            }
+        }
         for pattern in &self.url.regex {
             regex::Regex::new(pattern)
                 .map_err(|e| toml::de::Error::custom(format!("url.regex: {e}")))?;
@@ -716,6 +727,17 @@ mod tests {
         let mut table = toml::Table::new();
         table.insert("url".into(), toml::toml! { regex = ["("] }.into());
         assert!(Config::from_table(table).is_err());
+    }
+
+    #[test]
+    fn a_nul_in_the_title_or_app_id_is_rejected() {
+        for key in ["title", "app_id"] {
+            let error = Config::parse(&format!("[window]\n{key} = \"a\\u0000b\"")).unwrap_err();
+            assert!(
+                error.to_string().contains(&format!("window.{key}")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
