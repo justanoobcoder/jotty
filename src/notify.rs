@@ -332,11 +332,13 @@ impl Bus {
         if let Some(pending) = self.pending.iter_mut().find(|p| p.meta.is(tag, id)) {
             pending.close = true;
             pending.update = None;
+            pending.meta.expires = None;
         }
         let mut shown = Vec::new();
         for s in &mut self.shown {
             if s.meta.is(tag, id) {
                 s.closing = true;
+                s.meta.expires = None;
                 shown.push(s.id);
             }
         }
@@ -372,7 +374,8 @@ impl Bus {
     pub fn alive(&self, tag: u32) -> Vec<String> {
         let mut ids: Vec<String> = Vec::new();
         let metas = self.shown.iter().filter(|s| !s.closing).map(|s| &s.meta);
-        for meta in metas.chain(self.pending.iter().map(|p| &p.meta)) {
+        let pending = self.pending.iter().filter(|p| !p.close).map(|p| &p.meta);
+        for meta in metas.chain(pending) {
             if meta.tag == tag
                 && let Some(id) = &meta.id
                 && !ids.contains(id)
@@ -506,7 +509,7 @@ impl Bus {
                         meta,
                         sender,
                         token: None,
-                        closing: false,
+                        closing: close,
                     });
                     if close {
                         if let Err(e) = self.close_notification(id) {
@@ -1388,6 +1391,45 @@ mod tests {
         assert_eq!(calls[0].1, "CloseNotification");
         assert_eq!(&calls[0].2, &42u32.to_le_bytes());
         assert_eq!(bus.next_expiry(), None);
+    }
+
+    #[test]
+    fn a_notification_closed_before_its_reply_is_not_replaced() {
+        let (mut bus, mut peer) = test_bus();
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        let calls = sent(&mut peer);
+        bus.close(1, "a").unwrap();
+        handle(&mut bus, &reply(calls[0].0, ":1.9", 42));
+        assert_eq!(sent(&mut peer).len(), 1);
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        let calls = sent(&mut peer);
+        assert_eq!(replaces(&calls[0].2), 0);
+    }
+
+    #[test]
+    fn a_pending_notification_closed_by_its_program_is_not_alive() {
+        let (mut bus, _peer) = test_bus();
+        bus.notify(1, "jotty", "t", &with_id("a")).unwrap();
+        assert_eq!(bus.alive(1), ["a"]);
+        bus.close(1, "a").unwrap();
+        assert!(bus.alive(1).is_empty());
+    }
+
+    #[test]
+    fn a_closed_notification_neither_expires_nor_arms_a_timer() {
+        let (mut bus, mut peer) = test_bus();
+        let notification = Notification {
+            expire_ms: Some(1000),
+            ..with_id("a")
+        };
+        bus.notify(1, "jotty", "t", &notification).unwrap();
+        let calls = sent(&mut peer);
+        handle(&mut bus, &reply(calls[0].0, ":1.9", 42));
+        bus.close(1, "a").unwrap();
+        assert_eq!(sent(&mut peer).len(), 1);
+        assert_eq!(bus.next_expiry(), None);
+        bus.expire(Instant::now() + Duration::from_secs(5)).unwrap();
+        assert!(sent(&mut peer).is_empty());
     }
 
     #[test]
