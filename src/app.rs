@@ -3346,7 +3346,7 @@ impl TermWindow {
             .env_remove("XDG_ACTIVATION_TOKEN")
             .env_remove("DESKTOP_STARTUP_ID");
         let (Some(activation), Some(seat)) = (&shared.activation, shared.seat()) else {
-            log::debug!("launching without an activation token: the compositor has none");
+            log::debug!("launching without an activation token: no xdg-activation or no seat");
             return spawn_launcher(&mut command);
         };
         // The launcher starts once the token arrives.
