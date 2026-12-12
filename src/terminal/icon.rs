@@ -17,7 +17,7 @@ const MAX_SIDE: u32 = 1024;
 /// The longest side of an icon as it goes to the notification daemon.
 /// Daemons show icons at a few dozen pixels; this keeps the D-Bus message
 /// small (64 KiB of pixels).
-pub const MAX_SHOWN_SIDE: u32 = 128;
+const MAX_SHOWN_SIDE: u32 = 128;
 /// Bytes a decoder may allocate for the pixels of the largest image.
 const MAX_DECODED: u64 = MAX_SIDE as u64 * MAX_SIDE as u64 * 4;
 
@@ -107,7 +107,7 @@ impl Eq for IconData {}
 
 /// Decodes a PNG, JPEG or GIF image (the first frame of a GIF) and scales
 /// it down to at most [`MAX_SHOWN_SIDE`] pixels on its longer side.
-pub fn decode(data: &[u8]) -> Result<Icon, String> {
+fn decode(data: &[u8]) -> Result<Icon, String> {
     let (width, height, rgba) = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         decode_png(data, MAX_SIDE, MAX_DECODED as usize).map_err(|e| match e {
             PngError::TooLarge => "the PNG is too large for an icon".to_owned(),
