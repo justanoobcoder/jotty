@@ -3,6 +3,8 @@ CHANGELOG
 
 ## Unreleased
 
+## 2.6.0
+
 ### Features
 
 - Closing a window while a program runs in it now asks first. Windows with only a shell prompt, or with ditto, tmux, zellij or screen, still close at once. Turn it off with `window.confirm_close = false`
