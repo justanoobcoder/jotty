@@ -10,7 +10,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 /// Bumped whenever the request format changes, so that a jotty of another
@@ -275,9 +275,20 @@ fn socket_path(runtime_dir: &Path, display: &OsStr, config: Option<&Path>) -> Pa
     let key = match config {
         Some(path) => {
             // Not canonicalized: a symlink into the Nix store changes its target
-            // with every generation, and the socket name must not.
+            // with every generation, and the socket name must not. `..` is
+            // resolved by the text alone, so `a/../c.toml` is `c.toml`.
             let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-            format!("{:016x}", fnv1a(path.as_os_str().as_bytes()))
+            let mut normal = PathBuf::new();
+            for component in path.components() {
+                match component {
+                    Component::ParentDir => {
+                        normal.pop();
+                    }
+                    Component::CurDir => {}
+                    other => normal.push(other),
+                }
+            }
+            format!("{:016x}", fnv1a(normal.as_os_str().as_bytes()))
         }
         None => "default".to_owned(),
     };
@@ -625,6 +636,22 @@ mod tests {
         std::os::unix::fs::symlink(&two, &link).unwrap();
         assert_eq!(name(&link), before);
         assert_ne!(name(&one), name(&two));
+    }
+
+    #[test]
+    fn the_socket_resolves_dot_dot_in_the_config_path() {
+        let name = |path: &str| {
+            socket_path(
+                Path::new("/run"),
+                "wayland-1".as_ref(),
+                Some(Path::new(path)),
+            )
+        };
+        assert_eq!(
+            name("/etc/jotty/../jotty/./c.toml"),
+            name("/etc/jotty/c.toml")
+        );
+        assert_eq!(name("/../c.toml"), name("/c.toml"));
     }
 
     /// A directory of its own for a test, removed when dropped.

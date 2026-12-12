@@ -22,9 +22,9 @@ the font files' mappings and fontconfig's configuration are shared.
 `instance::start` before connecting to Wayland. Under a lock file
 (`flock`), so that two jottys starting at once take turns, it connects to
 `$XDG_RUNTIME_DIR/jotty-<display>-<config>.sock`, where `<config>` is an
-FNV-1a hash of the absolute (not symlink-resolved) `--config` path (or `default`). If a jotty
-answers, this one sends a request: a magic, a version, and length-prefixed
-byte strings for the directory, the environment and the command, which
+FNV-1a hash of the absolute `--config` path (or `default`), with `..`
+resolved but symlinks not followed. If a jotty answers, this one sends a
+request: a magic, a version, and length-prefixed byte strings for the directory, the environment and the command, which
 needn't be UTF-8, and the application ID and title if `--app-id` and
 `--title` gave them. The running jotty reads it from a non-blocking
 socket in its event loop, opens a window with that directory and
