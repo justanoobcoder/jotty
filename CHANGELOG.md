@@ -19,7 +19,7 @@ CHANGELOG
 - Programs that use the kitty keyboard protocol and ask for alternate keys are told which US key was pressed on every layout, including AZERTY, Dvorak and punctuation keys, for shortcuts that go by the key's place
 - Programs that read the terminfo entry no longer think jotty supports left and right margins or xterm's reply formats
 - Glyphs that did not fit in the glyph cache come back once there is room, instead of staying blank
-- With `--single-instance` and a config file that is a symlink, as home-manager makes, a new jotty still finds the running one after the link changes
+- With single instance on and `--config` naming a symlink (such as a file home-manager made), a new jotty still finds the running one after the link changes
 
 ## 2.5.0
 
