@@ -800,6 +800,17 @@ fn hint_patterns(config: &Config) -> Patterns {
     Patterns::try_new(&config.hints.regex).expect("checked by Config::check")
 }
 
+/// The size of a grid of `cols` by `rows` cells, in the cells and in pixels.
+fn window_size(cols: usize, rows: usize, cell: font::CellMetrics) -> WindowSize {
+    let px = |count: usize, size: u32| (count as u32 * size).min(u16::MAX.into()) as u16;
+    WindowSize {
+        cols: cols as u16,
+        rows: rows as u16,
+        width: px(cols, cell.width),
+        height: px(rows, cell.height),
+    }
+}
+
 /// The smallest window size, in logical pixels: two columns and a row
 /// plus the padding, from physical cell sizes and padding at `scale`.
 fn min_window_size(cell_width: u32, cell_height: u32, padding: u32, scale: f64) -> (u32, u32) {
@@ -933,12 +944,7 @@ impl TermWindow {
         };
         // The pixel size of the grid, from which programs work out the cell
         // size for images.
-        let window_size = WindowSize {
-            cols: cols as u16,
-            rows: lines as u16,
-            width: (cols * cell.width).min(u16::MAX.into()) as u16,
-            height: (lines * cell.height).min(u16::MAX.into()) as u16,
-        };
+        let window_size = window_size(cols as usize, lines as usize, cell);
         if let (Some(activation), Some(token)) = (&shared.activation, spawn.activation_token) {
             activation.activate::<App>(window.wl_surface(), token);
         }
@@ -1127,13 +1133,7 @@ impl TermWindow {
         screen.resize(cols, rows);
         // The pixel size of the grid, from which programs work out the
         // cell size for images.
-        let (w, h) = (cols as u32 * cell.width, rows as u32 * cell.height);
-        let size = WindowSize {
-            cols: cols as u16,
-            rows: rows as u16,
-            width: w.min(u16::MAX.into()) as u16,
-            height: h.min(u16::MAX.into()) as u16,
-        };
+        let size = window_size(cols, rows, cell);
         if let Err(e) = self.pty.resize(size) {
             log::warn!("cannot resize pty: {e}");
         }
