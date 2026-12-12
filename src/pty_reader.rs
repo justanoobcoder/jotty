@@ -117,7 +117,12 @@ impl PtyReader {
         let bytes = mem::replace(&mut queue.output, previous);
         let closed = queue.closed;
         drop(queue);
-        self.shared.taken.notify_one();
+        // The thread waits only while the queue holds `MAX_QUEUED` or more,
+        // checked under the same lock: a wake-up is due only then, and the
+        // call is a system call with std's futex condvar.
+        if bytes.len() >= MAX_QUEUED {
+            self.shared.taken.notify_one();
+        }
         if !bytes.is_empty() {
             self.rate.taken(bytes.len(), Instant::now());
         }
