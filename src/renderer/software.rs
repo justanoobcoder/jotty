@@ -8,6 +8,7 @@
 //! and only bands that differ from the previous frame are damaged.
 
 use std::hash::{BuildHasher, Hasher};
+use std::mem;
 
 use foldhash::fast::FixedState;
 use smithay_client_toolkit::shm::Shm;
@@ -53,6 +54,25 @@ pub struct Renderer {
     color_pixels: Vec<u8>,
     pub theme: Theme,
     size: (u32, u32),
+    scratch: Scratch,
+}
+
+/// The buffers a frame is worked out in, kept from frame to frame so that
+/// they are not allocated again each time.
+#[derive(Default)]
+struct Scratch {
+    bands: Vec<(u32, u32)>,
+    hashers: Vec<<FixedState as BuildHasher>::Hasher>,
+    /// The band fingerprints of the frame being drawn.
+    fingerprints: Vec<u64>,
+    /// The pixel rows that differ from the last frame presented.
+    damage: Vec<(u32, u32)>,
+    /// The pixel rows that differ from what the buffer drawn on holds.
+    stale: Vec<(u32, u32)>,
+    /// The pixel rows to repaint, one flag each.
+    rows: Vec<bool>,
+    /// The image column of each window column, for one image.
+    columns: Vec<usize>,
 }
 
 impl Renderer {
@@ -86,6 +106,7 @@ impl Renderer {
             color_pixels: Vec::new(),
             theme,
             size,
+            scratch: Scratch::default(),
         })
     }
 
@@ -150,11 +171,30 @@ impl Renderer {
 
         let (w, h) = (self.size.0.max(1), self.size.1.max(1));
         let background = premultiply(theme.background.to_f32(), theme.opacity);
-        let bands = bands(frame.origin.1, metrics.height, frame.screen.rows(), h);
+        let scratch = &mut self.scratch;
+        bands(
+            frame.origin.1,
+            metrics.height,
+            frame.screen.rows(),
+            h,
+            &mut scratch.bands,
+        );
         let generation = self.glyphs.atlas.generation();
-        let fingerprints = fingerprint(batch, &bands, background, generation);
-        let damage = changed(&bands, &fingerprints, &self.presented);
-        if damage.is_empty() {
+        fingerprint(
+            batch,
+            &scratch.bands,
+            background,
+            generation,
+            &mut scratch.hashers,
+            &mut scratch.fingerprints,
+        );
+        changed(
+            &scratch.bands,
+            &scratch.fingerprints,
+            &self.presented,
+            &mut scratch.damage,
+        );
+        if scratch.damage.is_empty() {
             // Nothing changed; commit anyway so the frame callback fires.
             self.surface.damage_buffer(0, 0, 1, 1);
             self.surface.commit();
@@ -180,9 +220,16 @@ impl Renderer {
         let canvas = buffer
             .canvas(&mut self.pool)
             .ok_or("wl_shm buffer is busy")?;
-        let mut rows = vec![false; h as usize];
-        for (y0, y1) in changed(&bands, &fingerprints, held) {
-            rows[y0 as usize..y1 as usize].fill(true);
+        scratch.rows.clear();
+        scratch.rows.resize(h as usize, false);
+        changed(
+            &scratch.bands,
+            &scratch.fingerprints,
+            held,
+            &mut scratch.stale,
+        );
+        for &(y0, y1) in &scratch.stale {
+            scratch.rows[y0 as usize..y1 as usize].fill(true);
         }
         // Painting changes the buffer before it is known to be presented:
         // if attaching fails, what it holds is unknown.
@@ -197,17 +244,24 @@ impl Renderer {
             color: &self.color_pixels,
             images: &images,
         };
-        paint(batch, &atlases, canvas, (w, h), background, &rows);
+        paint(
+            batch,
+            &atlases,
+            canvas,
+            (w, h),
+            background,
+            (&scratch.rows, &mut scratch.columns),
+        );
         buffer
             .attach_to(&self.surface)
             .map_err(|e| format!("wl_shm attach: {e:?}"))?;
-        for (y0, y1) in damage {
+        for &(y0, y1) in &scratch.damage {
             self.surface
                 .damage_buffer(0, y0 as i32, w as i32, (y1 - y0) as i32);
         }
         self.surface.commit();
-        *held = fingerprints.clone();
-        self.presented = fingerprints;
+        held.clone_from(&scratch.fingerprints);
+        mem::swap(&mut self.presented, &mut scratch.fingerprints);
         Ok(())
     }
 }
@@ -220,32 +274,39 @@ fn premultiply([r, g, b]: [f32; 3], alpha: f32) -> [u8; 4] {
 }
 
 /// The window's horizontal bands, as pixel rows `[start, end)`: the padding
-/// above the grid, one band per text row, and the rest below.
-fn bands(top: u32, cell_height: u32, rows: usize, height: u32) -> Vec<(u32, u32)> {
-    let mut bands = vec![(0, top.min(height))];
+/// above the grid, one band per text row, and the rest below. Replaces the
+/// contents of `bands`.
+fn bands(top: u32, cell_height: u32, rows: usize, height: u32, bands: &mut Vec<(u32, u32)>) {
+    bands.clear();
+    bands.push((0, top.min(height)));
     for row in 0..rows as u32 {
         let y = (top + row * cell_height).min(height);
         bands.push((y, (y + cell_height).min(height)));
     }
     let bottom = bands.last().expect("bands starts with the top margin").1;
     bands.push((bottom, height));
-    bands
 }
 
-/// A fingerprint per band of everything drawn in it.
-fn fingerprint(batch: &Batch, bands: &[(u32, u32)], clear: [u8; 4], atlas: u64) -> Vec<u64> {
+/// A fingerprint per band of everything drawn in it, in `out`. `hashers` is
+/// scratch space.
+fn fingerprint(
+    batch: &Batch,
+    bands: &[(u32, u32)],
+    clear: [u8; 4],
+    atlas: u64,
+    hashers: &mut Vec<<FixedState as BuildHasher>::Hasher>,
+    out: &mut Vec<u64>,
+) {
     let state = FixedState::default();
-    let mut hashers: Vec<_> = bands
-        .iter()
-        .map(|_| {
-            let mut hasher = state.build_hasher();
-            hasher.write(&clear);
-            // Quads only say where in the atlas their glyph is; after the
-            // atlas is cleared, another glyph may be there.
-            hasher.write_u64(atlas);
-            hasher
-        })
-        .collect();
+    hashers.clear();
+    hashers.extend(bands.iter().map(|_| {
+        let mut hasher = state.build_hasher();
+        hasher.write(&clear);
+        // Quads only say where in the atlas their glyph is; after the
+        // atlas is cleared, another glyph may be there.
+        hasher.write_u64(atlas);
+        hasher
+    }));
     let mut images = batch.images.iter().peekable();
     for (i, quad) in batch
         .vertices
@@ -272,20 +333,21 @@ fn fingerprint(batch: &Batch, bands: &[(u32, u32)], clear: [u8; 4], atlas: u64) 
         // Image uids start at 1.
         quad_hasher.write_u64(image.unwrap_or(0));
         let quad = quad_hasher.finish();
-        for (band, hasher) in bands.iter().zip(&mut hashers).skip(start) {
+        for (band, hasher) in bands.iter().zip(hashers.iter_mut()).skip(start) {
             if i64::from(band.0) >= y1 {
                 break;
             }
             hasher.write_u64(quad);
         }
     }
-    hashers.iter().map(Hasher::finish).collect()
+    out.clear();
+    out.extend(hashers.iter().map(Hasher::finish));
 }
 
 /// The bands whose fingerprint differs from `old` (all when `old` is
-/// unknown), merged into contiguous pixel row ranges.
-fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64]) -> Vec<(u32, u32)> {
-    let mut ranges: Vec<(u32, u32)> = Vec::new();
+/// unknown), merged into contiguous pixel row ranges, in `ranges`.
+fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64], ranges: &mut Vec<(u32, u32)>) {
+    ranges.clear();
     for (i, &(y0, y1)) in bands.iter().enumerate() {
         if y0 == y1 || (old.len() == new.len() && old[i] == new[i]) {
             continue;
@@ -295,7 +357,6 @@ fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64]) -> Vec<(u32, u32)> {
             _ => ranges.push((y0, y1)),
         }
     }
-    ranges
 }
 
 /// The atlas images: coverage and color emoji (BGRA), both square and
@@ -320,14 +381,15 @@ impl Atlases<'_> {
 
 /// Repaints the pixel rows of `canvas` (ARGB8888, `size` pixels, no row
 /// padding) marked in `rows`: clears them to `clear` and draws the parts of
-/// the quads of `batch` on them, sampling glyphs from `atlases`.
+/// the quads of `batch` on them, sampling glyphs from `atlases`. `columns`
+/// is scratch space.
 fn paint(
     batch: &Batch,
     atlases: &Atlases,
     canvas: &mut [u8],
     size: (u32, u32),
     clear: [u8; 4],
-    rows: &[bool],
+    (rows, columns): (&[bool], &mut Vec<usize>),
 ) {
     let width = size.0 as usize;
     let dirty_rows = canvas
@@ -357,7 +419,7 @@ fn paint(
         if let Some((_, image)) = images.next_if(|((v, _), _)| *v == i * 6) {
             if let Some(image) = image {
                 let uv = [first[2], first[3], last[2], last[3]];
-                paint_image(image, uv, [x0, y0, x1, y1], canvas, size, rows);
+                paint_image(image, uv, [x0, y0, x1, y1], canvas, size, rows, columns);
             }
             continue;
         }
@@ -395,7 +457,7 @@ fn paint(
 
 /// Draws the part `uv` (normalized) of an image into the pixel rectangle
 /// `[x0, y0, x1, y1]` of the rows marked in `rows`, sampling the nearest
-/// pixel.
+/// pixel. `columns` is scratch space.
 fn paint_image(
     image: &Image,
     uv: [f32; 4],
@@ -403,6 +465,7 @@ fn paint_image(
     canvas: &mut [u8],
     size: (u32, u32),
     rows: &[bool],
+    columns: &mut Vec<usize>,
 ) {
     let (width, height) = (size.0 as i64, size.1 as i64);
     let (iw, ih) = (image.width as f32, image.height as f32);
@@ -410,12 +473,11 @@ fn paint_image(
     let (dw, dh) = ((x1 - x0).max(1) as f32, (y1 - y0).max(1) as f32);
     let (left, right) = (x0.max(0), x1.min(width));
     // The image column of each window column: the same on every row.
-    let columns: Vec<usize> = (left..right)
-        .map(|x| {
-            let u = u0 + ((x - x0) as f32 + 0.5) / dw * (u1 - u0);
-            ((u * iw) as i64).clamp(0, iw as i64 - 1) as usize
-        })
-        .collect();
+    columns.clear();
+    columns.extend((left..right).map(|x| {
+        let u = u0 + ((x - x0) as f32 + 0.5) / dw * (u1 - u0);
+        ((u * iw) as i64).clamp(0, iw as i64 - 1) as usize
+    }));
     for y in y0.max(0)..y1.min(height) {
         if !rows[y as usize] {
             continue;
@@ -423,7 +485,7 @@ fn paint_image(
         let v = v0 + ((y - y0) as f32 + 0.5) / dh * (v1 - v0);
         let ty = ((v * ih) as i64).clamp(0, ih as i64 - 1) as usize;
         let row = (y * width) as usize * 4;
-        for (x, &tx) in (left..right).zip(&columns) {
+        for (x, &tx) in (left..right).zip(columns.iter()) {
             let i = (ty * image.width as usize + tx) * 4;
             let Some([r, g, b, a]) = image
                 .pixels
@@ -475,6 +537,37 @@ mod tests {
     use crate::renderer::GlyphInfo;
 
     const CLEAR: [u8; 4] = [0x18, 0x18, 0x18, 0xff];
+
+    // The functions under test fill buffers they are given; these return
+    // fresh ones.
+    fn bands(top: u32, cell_height: u32, rows: usize, height: u32) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        super::bands(top, cell_height, rows, height, &mut out);
+        out
+    }
+
+    fn fingerprint(batch: &Batch, bands: &[(u32, u32)], clear: [u8; 4], atlas: u64) -> Vec<u64> {
+        let mut out = Vec::new();
+        super::fingerprint(batch, bands, clear, atlas, &mut Vec::new(), &mut out);
+        out
+    }
+
+    fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64]) -> Vec<(u32, u32)> {
+        let mut out = Vec::new();
+        super::changed(bands, new, old, &mut out);
+        out
+    }
+
+    fn paint(
+        batch: &Batch,
+        atlases: &Atlases,
+        canvas: &mut [u8],
+        size: (u32, u32),
+        clear: [u8; 4],
+        rows: &[bool],
+    ) {
+        super::paint(batch, atlases, canvas, size, clear, (rows, &mut Vec::new()));
+    }
 
     fn pixel(canvas: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
         let i = ((y * width + x) * 4) as usize;
