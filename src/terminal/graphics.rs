@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::grid::{Cell, Color};
+use super::icon::{self, PngError};
 use super::sixel;
 use crate::color::Rgb;
 
@@ -1348,36 +1349,10 @@ fn decode(cmd: &Command, data: Vec<u8>) -> Result<(u32, u32, Vec<u8>), String> {
 }
 
 fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let bad = |e: png::DecodingError| format!("EBADPNG: {e}");
-    let mut decoder =
-        png::Decoder::new_with_limits(std::io::Cursor::new(data), png::Limits { bytes: MAX_DATA });
-    decoder.set_transformations(
-        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
-    );
-    let mut reader = decoder.read_info().map_err(bad)?;
-    let (w, h) = (reader.info().width, reader.info().height);
-    if w > MAX_SIDE || h > MAX_SIDE || w as usize * h as usize * 4 > QUOTA {
-        return Err("EFBIG: image too large".into());
-    }
-    let mut buf = vec![
-        0;
-        reader
-            .output_buffer_size()
-            .ok_or("EFBIG: image too large")?
-    ];
-    let info = reader.next_frame(&mut buf).map_err(bad)?;
-    buf.truncate(info.buffer_size());
-    let rgba = match info.color_type {
-        png::ColorType::Rgba => buf,
-        png::ColorType::GrayscaleAlpha => buf
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|&[v, a]| [v, v, v, a])
-            .collect(),
-        _ => return Err("EBADPNG: unexpected color type".into()),
-    };
-    Ok((info.width, info.height, rgba))
+    icon::decode_png(data, MAX_SIDE, MAX_DATA).map_err(|e| match e {
+        PngError::TooLarge => "EFBIG: image too large".into(),
+        e => format!("EBADPNG: {e}"),
+    })
 }
 
 /// What a placeholder cell shows: a cell of an image's virtual placement.

@@ -2,6 +2,7 @@
 //! JPEG or GIF images, decoded and scaled down to the size a notification
 //! shows.
 
+use std::fmt;
 use std::io::Cursor;
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
@@ -108,7 +109,10 @@ impl Eq for IconData {}
 /// it down to at most [`MAX_SHOWN_SIDE`] pixels on its longer side.
 pub fn decode(data: &[u8]) -> Result<Icon, String> {
     let (width, height, rgba) = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        decode_png(data)?
+        decode_png(data, MAX_SIDE, MAX_DECODED as usize).map_err(|e| match e {
+            PngError::TooLarge => "the PNG is too large for an icon".to_owned(),
+            e => format!("bad PNG: {e}"),
+        })?
     } else if data.starts_with(&[0xff, 0xd8, 0xff]) {
         decode_jpeg(data)?
     } else if data.starts_with(b"GIF8") {
@@ -129,21 +133,44 @@ fn check_size(width: u32, height: u32) -> Result<(), String> {
     Ok(())
 }
 
-fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
-    let bad = |e: png::DecodingError| format!("bad PNG: {e}");
-    let limits = png::Limits {
-        bytes: MAX_DECODED as usize,
-    };
-    let mut decoder = png::Decoder::new_with_limits(Cursor::new(data), limits);
+/// Why [`decode_png`] gave up.
+#[derive(Debug)]
+pub(super) enum PngError {
+    TooLarge,
+    Decoding(png::DecodingError),
+    ColorType(png::ColorType),
+}
+
+impl fmt::Display for PngError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PngError::TooLarge => f.write_str("the PNG is too large"),
+            PngError::Decoding(e) => e.fmt(f),
+            PngError::ColorType(c) => write!(f, "unexpected PNG color type {c:?}"),
+        }
+    }
+}
+
+/// Decodes a PNG to RGBA, refusing one with a side over `max_side` pixels or
+/// that would take more than `max_bytes` of pixels.
+pub(super) fn decode_png(
+    data: &[u8],
+    max_side: u32,
+    max_bytes: usize,
+) -> Result<(u32, u32, Vec<u8>), PngError> {
+    let mut decoder =
+        png::Decoder::new_with_limits(Cursor::new(data), png::Limits { bytes: max_bytes });
     decoder.set_transformations(
         png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
     );
-    let mut reader = decoder.read_info().map_err(bad)?;
+    let mut reader = decoder.read_info().map_err(PngError::Decoding)?;
     let (width, height) = (reader.info().width, reader.info().height);
-    check_size(width, height)?;
-    let size = reader.output_buffer_size().ok_or("the PNG is too large")?;
+    if width > max_side || height > max_side || width as usize * height as usize * 4 > max_bytes {
+        return Err(PngError::TooLarge);
+    }
+    let size = reader.output_buffer_size().ok_or(PngError::TooLarge)?;
     let mut buf = vec![0; size];
-    let info = reader.next_frame(&mut buf).map_err(bad)?;
+    let info = reader.next_frame(&mut buf).map_err(PngError::Decoding)?;
     buf.truncate(info.buffer_size());
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf,
@@ -153,7 +180,7 @@ fn decode_png(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
             .iter()
             .flat_map(|&[v, a]| [v, v, v, a])
             .collect(),
-        other => return Err(format!("unexpected PNG color type {other:?}")),
+        other => return Err(PngError::ColorType(other)),
     };
     Ok((info.width, info.height, rgba))
 }
