@@ -18,7 +18,7 @@ pub struct KeyModes {
 }
 
 /// Kitty keyboard protocol flags (progressive enhancements).
-pub mod kitty {
+mod kitty {
     /// Escape, and keys with Ctrl, Alt or Super, as `CSI u`.
     pub const DISAMBIGUATE: u8 = 1;
     /// Repeat and release events.
@@ -87,6 +87,11 @@ pub fn encode(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> {
     encode_key(key.keysym, text, mods, modes)
 }
 
+/// Whether `keysym` is on the numeric keypad (`KP_Space` to `KP_Equal`).
+fn is_keypad(keysym: Keysym) -> bool {
+    (Keysym::KP_Space.raw()..=Keysym::KP_Equal.raw()).contains(&keysym.raw())
+}
+
 /// A key that xterm's `modifyOtherKeys` can send as `CSI 27 ; m ; code ~`:
 /// any but the cursor, editing, function and keypad keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +112,7 @@ impl OtherKey {
             Keysym::Tab | Keysym::ISO_Left_Tab => OtherKey::Tab,
             Keysym::BackSpace => OtherKey::Backspace,
             Keysym::Escape => OtherKey::Escape,
-            keysym if (Keysym::KP_Space.raw()..=Keysym::KP_Equal.raw()).contains(&keysym.raw()) => {
+            keysym if is_keypad(keysym) => {
                 return None;
             }
             keysym => {
@@ -212,7 +217,7 @@ fn with_alt(mods: Modifiers, bytes: &[u8]) -> Vec<u8> {
 /// Encodes a key press. `text` is the key's UTF-8 text as produced by xkb,
 /// which already accounts for Shift, Caps Lock and Ctrl on letters.
 #[must_use]
-pub fn encode_key(
+fn encode_key(
     keysym: Keysym,
     text: Option<&str>,
     mods: Modifiers,
@@ -464,9 +469,9 @@ fn encode_kitty(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> 
         .text
         .filter(|t| !t.is_empty() && !t.chars().any(char::is_control));
     let functional = functional_key(key.keysym);
-    let is_keypad = (Keysym::KP_Space.raw()..=Keysym::KP_Equal.raw()).contains(&key.keysym.raw());
+    let keypad = is_keypad(key.keysym);
     // A key that types text: a character key, or a keypad key with Num Lock.
-    let types_text = functional.is_none() || (is_keypad && text.is_some());
+    let types_text = functional.is_none() || (keypad && text.is_some());
     let mut bits = kitty_modifiers(mods);
     let own = own_modifier(key.keysym);
     let is_modifier = own != 0 || key.keysym.is_modifier_key();
@@ -509,7 +514,7 @@ fn encode_kitty(key: &Key, mods: Modifiers, modes: KeyModes) -> Option<Vec<u8>> 
     }
 
     let (number, final_byte) = match functional {
-        Some(f) if !types_text || is_keypad => f,
+        Some(f) if !types_text || keypad => f,
         _ => (key_number(key).or(text.map(|_| 0))?, b'u'),
     };
     let mut out = format!("\x1b[{number}");
@@ -589,8 +594,9 @@ fn key_number(key: &Key) -> Option<u32> {
     Some(u32::from(c))
 }
 
-/// Wraps pasted text for the child: strips control characters that could
-/// end bracketed paste early, and normalizes newlines to carriage returns.
+/// Wraps pasted text for the child: normalizes newlines to carriage returns
+/// and, in bracketed mode, drops the escape characters that could end the
+/// paste early.
 #[must_use]
 pub fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
     // One pass over the bytes, as pastes can be large: the characters it
