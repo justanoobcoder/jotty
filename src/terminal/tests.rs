@@ -2134,6 +2134,13 @@ fn change_count_moves_with_output_and_not_without() {
 }
 
 #[test]
+fn soft_reset_on_the_alt_screen_keeps_the_primary_saved_cursor() {
+    let mut t = term(10, 5);
+    t.feed(b"\x1b[3;4H\x1b[?1049h\x1b[1;1H\x1b[!p\x1b[?1049l");
+    assert_eq!(t.screen().cursor(), (2, 3));
+}
+
+#[test]
 fn ris_clears_the_password_prompt() {
     let mut t = term(10, 1);
     t.feed(b"\x1b]7700;password;1\x07\x1bc");

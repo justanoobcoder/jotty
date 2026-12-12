@@ -2749,7 +2749,8 @@ impl Screen {
         self.sgr(&Params::default());
         self.cursor.charsets = Default::default();
         self.cursor.active_charset = 0;
-        self.saved = [None, None];
+        // Each screen keeps its own saved cursor; only this one is reset.
+        self.saved[self.alt_active as usize] = None;
         self.dirty = true;
     }
 
