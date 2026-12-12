@@ -100,8 +100,11 @@ nothing surprises you.
 - In grapheme cluster mode (2027), a cluster that becomes two cells wide
   in the last column stays one cell wide when autowrap is off. VS15 only
   narrows a wide character it directly follows.
-- Not implemented: DECCOLM. Unhandled sequences are ignored (logged at
-  `debug` level).
+- Not implemented: DECCOLM and left and right margins (DECSLRM). Unhandled
+  sequences are ignored (logged at `debug` level).
+- The title stack (`CSI 22 t`, `CSI 23 t`) keeps the window title only. Popping
+  a title that was pushed before any program set one leaves the current
+  title in place.
 - `modifyOtherKeys` supports levels 1 and 2, in xterm's `CSI 27 ; m ; key ~`
   form only (not `formatOtherKeys`' `CSI key ; m u`), and only for keys
   other than the cursor, editing, function and keypad keys. Unlike xterm,

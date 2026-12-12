@@ -17,6 +17,18 @@ restores the configured colors. Colors 16–255 are the xterm 6×6×6 cube and
 and a reset bring back the configured one. A blinking cursor toggles every
 500 ms while the window is focused, and typing shows it at once.
 
+**Window title.** `OSC 0` and `OSC 2` set it. `CSI 22 ; Ps t` pushes it on
+a stack of up to 10 titles and `CSI 23 ; Ps t` pops the last one back, so a
+full-screen program can leave the shell's title as it found it (`Ps` 0 and
+2; the icon title, 1, is ignored). A pop with nothing pushed, or after a
+push made before any title was set, changes nothing.
+
+**Soft reset.** `CSI ! p` (DECSTR) puts the modes a program changes back to
+their defaults (cursor shown, insert off, origin off, autowrap on,
+application cursor keys and keypad off), clears the scroll region and the
+text attributes, selects the default character sets and forgets the saved
+cursors. The screen, the cursor position, the tab stops and the colors stay.
+
 **Blinking text.** SGR 5 and 6 (both blink alike) toggle text every 500 ms
 on their own clock, which typing doesn't restart, while the window is
 focused and `terminal.text_blink` is on. In the off phase a cell's text and

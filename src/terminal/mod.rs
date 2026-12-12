@@ -527,6 +527,8 @@ pub struct Screen {
     last_printed: Option<(usize, usize)>,
     title: Option<String>,
     title_changed: bool,
+    /// Titles saved by `CSI 22 t`, newest last.
+    title_stack: Vec<Option<String>>,
     /// How many synchronized updates (mode 2026) have begun.
     synchronized_updates: u64,
     responses: Vec<u8>,
@@ -579,6 +581,9 @@ struct KeyboardFlags {
     /// Flags saved by `CSI > u`, newest last.
     stack: Vec<u8>,
 }
+
+/// How many window titles `CSI 22 t` keeps, as in xterm.
+const MAX_SAVED_TITLES: usize = 10;
 
 /// How many pushed keyboard flags a screen keeps.
 const KEYBOARD_STACK: usize = 16;
@@ -951,6 +956,7 @@ impl Screen {
             last_printed: None,
             title: None,
             title_changed: false,
+            title_stack: Vec::new(),
             synchronized_updates: 0,
             responses: Vec::new(),
             decrqss: None,
@@ -2711,6 +2717,42 @@ impl Screen {
 
     // ---- Modes and state --------------------------------------------------
 
+    /// Saves the window title for `pop_title` (`CSI 22 t`). A full stack
+    /// ignores the push, as in xterm.
+    fn push_title(&mut self) {
+        if self.title_stack.len() < MAX_SAVED_TITLES {
+            self.title_stack.push(self.title.clone());
+        }
+    }
+
+    /// Brings back the title saved last (`CSI 23 t`). A program that pushed
+    /// before any title was set leaves the title as it is.
+    fn pop_title(&mut self) {
+        if let Some(Some(title)) = self.title_stack.pop() {
+            self.title = Some(title);
+            self.title_changed = true;
+        }
+    }
+
+    /// DECSTR: what a program may have changed goes back to its default,
+    /// but the screen, the cursor position, the tab stops and the colors
+    /// stay.
+    fn soft_reset(&mut self) {
+        self.modes.show_cursor = true;
+        self.modes.insert = false;
+        self.modes.origin = false;
+        self.modes.autowrap = true;
+        self.modes.app_cursor = false;
+        self.modes.app_keypad = false;
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows - 1;
+        self.sgr(&Params::default());
+        self.cursor.charsets = Default::default();
+        self.cursor.active_charset = 0;
+        self.saved = [None, None];
+        self.dirty = true;
+    }
+
     fn save_cursor(&mut self) {
         self.saved[self.alt_active as usize] = Some(SavedCursor {
             cursor: self.cursor,
@@ -3437,7 +3479,18 @@ impl Perform for Screen {
                 if let Some(report) = report {
                     self.responses.extend_from_slice(report.as_bytes());
                 }
+                // The title stack. Only the window title (0 and 2) is kept;
+                // the icon title (1) has no use here.
+                if matches!(raw(0), 22 | 23) && matches!(raw(1), 0 | 2) {
+                    if raw(0) == 22 {
+                        self.push_title();
+                    } else {
+                        self.pop_title();
+                    }
+                }
             }
+            // DECSTR: the soft terminal reset.
+            ([b'!'], 'p') => self.soft_reset(),
             ([], 's') => self.save_cursor(),
             ([], 'u') => self.restore_cursor(),
             ([marker @ (b'?' | b'>' | b'<' | b'=')], 'u') => self.keyboard_mode(*marker, args),

@@ -3373,3 +3373,62 @@ fn every_entry_to_the_alternate_screen_starts_without_keyboard_flags() {
         assert_eq!(t.screen().keyboard_flags(), 0, "{enter:?}");
     }
 }
+
+#[test]
+fn soft_reset_restores_modes_but_keeps_the_screen() {
+    let mut t = term(10, 4);
+    t.feed(b"abc\x1b[4h\x1b[?6h\x1b[?7l\x1b[?25l\x1b[2;3r\x1b[1m\x1b(0\x1b[!p");
+    t.feed(b"\x1b[4$p\x1b[?6$p\x1b[?7$p\x1b[?25$p");
+    assert_eq!(
+        t.screen_mut().take_responses(),
+        b"\x1b[4;2$y\x1b[?6;2$y\x1b[?7;1$y\x1b[?25;1$y"
+    );
+    assert_eq!(lines(&t)[0], "abc");
+    // Margins, attributes and charset are back to their defaults.
+    t.feed(b"\x1b[4;1Hq\r\n");
+    assert_eq!(lines(&t)[2], "q");
+    assert_eq!(cell(&t, 2, 0).c, 'q');
+    assert!(!cell(&t, 2, 0).flags.contains(Flags::BOLD));
+}
+
+#[test]
+fn soft_reset_forgets_the_saved_cursor() {
+    let mut t = term(10, 4);
+    t.feed(b"\x1b[3;4H\x1b7\x1b[!p\x1b8");
+    assert_eq!(t.screen().cursor(), (0, 0));
+}
+
+#[test]
+fn title_stack_pushes_and_pops_the_window_title() {
+    let mut t = term(10, 2);
+    t.feed(b"\x1b]2;shell\x07\x1b[22;2t\x1b]2;vim\x07");
+    assert_eq!(t.screen_mut().take_title().as_deref(), Some("vim"));
+    t.feed(b"\x1b[23;2t");
+    assert_eq!(t.screen_mut().take_title().as_deref(), Some("shell"));
+    // Nothing left to pop.
+    t.feed(b"\x1b[23;2t");
+    assert_eq!(t.screen_mut().take_title(), None);
+}
+
+#[test]
+fn title_stack_takes_both_title_forms_and_ignores_the_icon_title() {
+    let mut t = term(10, 2);
+    t.feed(b"\x1b]2;a\x07\x1b[22t\x1b[22;1t\x1b]2;b\x07\x1b[23;1t");
+    assert_eq!(t.screen_mut().take_title().as_deref(), Some("b"));
+    t.feed(b"\x1b[23t");
+    assert_eq!(t.screen_mut().take_title().as_deref(), Some("a"));
+}
+
+#[test]
+fn title_stack_is_capped() {
+    let mut t = term(10, 2);
+    for i in 0..12 {
+        t.feed(format!("\x1b]2;t{i}\x07\x1b[22;2t").as_bytes());
+    }
+    t.feed(b"\x1b]2;now\x07");
+    for _ in 0..12 {
+        t.feed(b"\x1b[23;2t");
+    }
+    // The pushes past the tenth were dropped, so the oldest, t0, is still there.
+    assert_eq!(t.screen_mut().take_title().as_deref(), Some("t0"));
+}
