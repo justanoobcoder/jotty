@@ -451,7 +451,7 @@ impl Decode {
     /// the payload itself, not in a file or shared memory, and not
     /// compressed.
     #[must_use]
-    pub fn is_small(&self) -> bool {
+    fn is_small(&self) -> bool {
         let cmd = &self.command;
         if cmd.medium != b'd' || cmd.compressed || self.payload.len() > SMALL_PAYLOAD {
             return false;
@@ -519,6 +519,9 @@ pub struct Graphics {
     /// is none), so that writing text needn't look for them. It may be
     /// further down than the placements, but not above them.
     sixel_end: i64,
+    /// No sixel placement starts above this line (`i64::MIN`: unknown), so
+    /// that text written above all of them needn't look at them either.
+    sixel_start: i64,
 }
 
 impl Default for Graphics {
@@ -530,6 +533,7 @@ impl Default for Graphics {
             next_id: 1 << 31,
             cell: (10, 20),
             sixel_end: i64::MIN,
+            sixel_start: i64::MIN,
         }
     }
 }
@@ -588,6 +592,7 @@ impl Graphics {
             self.recut_sixels(old);
             // Placements span other lines now: found again on the next scan.
             self.sixel_end = i64::MAX;
+            self.sixel_start = i64::MIN;
         }
     }
 
@@ -654,8 +659,8 @@ impl Graphics {
             }
         };
         // Later chunks of a transmission carry only `m` (and maybe `q`).
-        if let Some(mut loading) = self.loading.take()
-            && matches!(cmd.action, b't' | b'T' | b'q')
+        if matches!(cmd.action, b't' | b'T' | b'q')
+            && let Some(mut loading) = self.loading.take()
         {
             if loading.payload.len() + payload.len() > MAX_DATA * 4 / 3 {
                 return Outcome {
@@ -911,6 +916,11 @@ impl Graphics {
         self.erase_sixels(placement.lines(cell), placement.columns(cell));
         placement.image = self.store(&Command::default(), width, height, image.pixels);
         self.push(placement);
+        self.sixel_start = if self.sixel_end == i64::MIN {
+            placement.line
+        } else {
+            self.sixel_start.min(placement.line)
+        };
         self.sixel_end = self.sixel_end.max(placement.lines(cell).end);
         placement.size_in_cells(cell)
     }
@@ -923,12 +933,18 @@ impl Graphics {
         if lines.start >= self.sixel_end {
             return;
         }
+        // Text above all of them.
+        if lines.end <= self.sixel_start {
+            return;
+        }
         let cell = self.cell;
         let mut end = i64::MIN;
+        let mut start = i64::MAX;
         let mut hit = false;
         for p in &self.placements {
             if p.sixel {
                 end = end.max(p.lines(cell).end);
+                start = start.min(p.line);
             }
             if overlaps_sixel(p, &lines, &columns, cell) {
                 hit = true;
@@ -937,6 +953,7 @@ impl Graphics {
         }
         if !hit {
             self.sixel_end = end;
+            self.sixel_start = start;
             return;
         }
         let cut = cut_sixels(&mut self.placements, &lines, &columns, cell);
@@ -948,6 +965,13 @@ impl Graphics {
             .filter(|p| p.sixel)
             .map(|p| p.lines(cell).end)
             .max()
+            .unwrap_or(i64::MIN);
+        self.sixel_start = self
+            .placements
+            .iter()
+            .filter(|p| p.sixel)
+            .map(|p| p.line)
+            .min()
             .unwrap_or(i64::MIN);
         if cut || excess > 0 {
             self.drop_unreachable();
@@ -963,11 +987,13 @@ impl Graphics {
         // A cell given in 1-based screen coordinates.
         let at = |x: u32, y: u32| (ctx.top + i64::from(y) - 1, (x as usize).saturating_sub(1));
         let images = &self.images;
-        let newest = |number: u32| {
+        let newest = if which == b'n' {
             images
                 .iter()
-                .rfind(|i| i.number == number && number != 0)
+                .rfind(|i| i.number == cmd.number && cmd.number != 0)
                 .map(|i| i.uid)
+        } else {
+            None
         };
         // The images a specifier names, which upper case deletes even
         // without placements.
@@ -975,7 +1001,7 @@ impl Graphics {
             .iter()
             .filter(|i| match which {
                 b'i' => i.id == cmd.id && cmd.id != 0 && cmd.placement == 0,
-                b'n' => Some(i.uid) == newest(cmd.number) && cmd.placement == 0,
+                b'n' => Some(i.uid) == newest && cmd.placement == 0,
                 b'r' => (cmd.source[0]..=cmd.source[1]).contains(&i.id) && i.id != 0,
                 _ => false,
             })
@@ -997,9 +1023,7 @@ impl Graphics {
                     && id_of(p.image) == cmd.id
                     && (cmd.placement == 0 || p.id == cmd.placement)
             }
-            b'n' => {
-                Some(p.image) == newest(cmd.number) && (cmd.placement == 0 || p.id == cmd.placement)
-            }
+            b'n' => Some(p.image) == newest && (cmd.placement == 0 || p.id == cmd.placement),
             b'c' => !p.is_virtual && p.covers(ctx.cursor, cell),
             b'p' => !p.is_virtual && p.covers(at(cmd.source[0], cmd.source[1]), cell),
             b'q' => {
@@ -1054,6 +1078,8 @@ impl Graphics {
     /// those that leave it.
     pub fn scroll(&mut self, top: i64, bottom: i64, n: i64) {
         let cell = self.cell;
+        // Placements move up when `n` is positive.
+        self.sixel_start = i64::MIN;
         if n < 0 && self.sixel_end > top {
             self.sixel_end = self.sixel_end.saturating_sub(n);
         }
@@ -1075,6 +1101,9 @@ impl Graphics {
     pub fn shift(&mut self, from: i64, delta: i64) {
         if delta > 0 && self.sixel_end > from {
             self.sixel_end = self.sixel_end.saturating_add(delta);
+        }
+        if delta < 0 {
+            self.sixel_start = i64::MIN;
         }
         for p in &mut self.placements {
             if p.line >= from {
@@ -1456,6 +1485,65 @@ mod tests {
             run(&mut g, &format!("a=p,i={}", MAX_IMAGES + 10));
         }
         assert_eq!(g.placements.len(), MAX_PLACEMENTS);
+    }
+
+    #[test]
+    fn another_command_between_chunks_keeps_the_upload() {
+        let mut g = Graphics::default();
+        run(&mut g, "a=t,i=1,f=24,s=1,v=1,m=1;AA");
+        run(&mut g, "a=d,d=a");
+        run(&mut g, "a=t,i=1,f=24,s=1,v=1;AA");
+        assert!(g.image_by_id(1).is_some());
+    }
+
+    fn sixel_image() -> sixel::Image {
+        // One cell wide, two tall.
+        sixel::Image {
+            width: 10,
+            height: 40,
+            pixels: vec![255; 10 * 40 * 4],
+        }
+    }
+
+    fn sixel_ctx(line: i64) -> Context {
+        Context {
+            cursor: (line, 0),
+            ..ctx()
+        }
+    }
+
+    #[test]
+    fn text_above_a_sixel_image_leaves_it_and_moving_it_up_is_noticed() {
+        let mut g = Graphics::default();
+        g.place_sixel(sixel_image(), &sixel_ctx(10));
+        g.erase_sixels(0..1, 0..1);
+        g.erase_sixels(0..1, 0..1);
+        assert_eq!(g.placements.len(), 1);
+        // The image moves up under the text.
+        g.scroll(0, 23, 9);
+        g.erase_sixels(1..2, 0..1);
+        assert!(g.placements.iter().all(|p| p.lines(g.cell).start != 1));
+        let covered: i64 = g
+            .placements
+            .iter()
+            .map(|p| p.lines(g.cell).end - p.line)
+            .sum();
+        assert_eq!(covered, 1);
+    }
+
+    #[test]
+    fn text_above_a_sixel_image_pulled_up_by_a_shift_is_noticed() {
+        let mut g = Graphics::default();
+        g.place_sixel(sixel_image(), &sixel_ctx(10));
+        g.erase_sixels(0..1, 0..1);
+        g.shift(0, -9);
+        g.erase_sixels(1..2, 0..1);
+        let covered: i64 = g
+            .placements
+            .iter()
+            .map(|p| p.lines(g.cell).end - p.line)
+            .sum();
+        assert_eq!(covered, 1);
     }
 
     #[test]
