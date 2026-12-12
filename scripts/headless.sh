@@ -54,6 +54,7 @@ for _ in $(seq 50); do
     [ -n "$socket" ] && break
     sleep 0.1
 done
+[ -n "${socket:-}" ] || { echo "sway did not start; see $dir/sway.log" >&2; exit 1; }
 export WAYLAND_DISPLAY=${socket##*/}
 SWAYSOCK=$(find "$runtime" -maxdepth 1 -name 'sway-ipc.*' | head -1)
 export SWAYSOCK
