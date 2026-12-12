@@ -2991,6 +2991,7 @@ impl Screen {
         self.title = title;
         self.title_changed = title_changed;
         self.bell = bell;
+        self.synchronized_updates = synchronized_updates;
     }
 
     /// The current attributes as SGR parameters, for DECRQSS replies.
@@ -3690,7 +3691,10 @@ impl Perform for Screen {
                     }
                     _ => return,
                 };
-                self.prompt_end = (mark == Mark::Input).then_some((row, col));
+                // Alternate screen coordinates mean nothing once it is left.
+                if !self.alt_active {
+                    self.prompt_end = (mark == Mark::Input).then_some((row, col));
+                }
                 self.grid_mut().rows[row].mark = Some(mark);
             }
             _ => log::debug!(

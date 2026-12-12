@@ -3342,3 +3342,34 @@ fn osc_9_and_777_notifications_drop_control_characters() {
         ]
     );
 }
+
+#[test]
+fn prompt_end_marked_on_the_alternate_screen_does_not_outlive_it() {
+    let mut t = term(20, 3);
+    t.feed(b"\x1b[?1049h\x1b[1;6H\x1b]133;B\x07\x1b[?1049l");
+    assert_eq!(t.screen().input_start(), 0);
+}
+
+#[test]
+fn full_reset_keeps_counting_synchronized_updates() {
+    let mut t = term(10, 2);
+    t.feed(b"\x1b[?2026h");
+    let before = t.screen().synchronized_updates();
+    t.feed(b"\x1bc");
+    assert_eq!(t.screen().synchronized_updates(), before);
+    t.feed(b"\x1b[?2026h");
+    assert_eq!(t.screen().synchronized_updates(), before + 1);
+}
+
+#[test]
+fn every_entry_to_the_alternate_screen_starts_without_keyboard_flags() {
+    for enter in ["\x1b[?47h", "\x1b[?1047h", "\x1b[?1049h"] {
+        let mut t = term(10, 2);
+        t.feed(enter.as_bytes());
+        t.feed(b"\x1b[>15u");
+        assert_eq!(t.screen().keyboard_flags(), 15);
+        t.feed(enter.replace('h', "l").as_bytes());
+        t.feed(enter.as_bytes());
+        assert_eq!(t.screen().keyboard_flags(), 0, "{enter:?}");
+    }
+}
