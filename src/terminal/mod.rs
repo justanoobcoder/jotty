@@ -1615,10 +1615,7 @@ impl Screen {
         }
         // Before `make_room` below, which may renumber the start's extra.
         let lone = self.is_lone(&start);
-        let mut text = String::new();
-        self.cell_text(&start, &mut text);
         let base = start.c.len_utf8();
-        text.push(c);
         // Continuation cells must stay on the cluster's row, after its
         // first cell. Without autowrap the cursor stays on the last column,
         // which may be that cell; the character then overwrites it instead.
@@ -1628,10 +1625,13 @@ impl Screen {
         if width > 0 && (row != self.cursor.row || !grapheme && (wraps || self.cursor.col <= col)) {
             return false;
         }
-        // `text` starts with the start cell's character, so this always
-        // succeeds; should that ever break, the character starts a cluster
-        // of its own instead of output crashing the terminal.
+        // `continues_cluster` left the start's text and `c` in the scratch
+        // buffer, so `text` starts with the start cell's character and this
+        // always succeeds; should that ever break, the character starts a
+        // cluster of its own instead of output crashing the terminal.
+        let text = std::mem::take(&mut self.cluster_scratch);
         let Some(tail) = text.get(base..) else {
+            self.cluster_scratch = text;
             return false;
         };
         // Past the limit the character is still consumed, so that a flood of
@@ -1658,6 +1658,7 @@ impl Screen {
                 None => log::debug!("too many distinct grapheme clusters; dropping one"),
             }
         }
+        self.cluster_scratch = text;
         self.dirty = true;
         if c == EMOJI_PRESENTATION {
             self.apply_emoji_presentation();
