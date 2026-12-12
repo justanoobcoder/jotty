@@ -2131,6 +2131,22 @@ fn osc_7700_password_change_marks_dirty() {
 }
 
 #[test]
+fn change_count_moves_with_output_and_not_without() {
+    let mut t = term(10, 1);
+    let _ = t.screen_mut().take_dirty();
+    let before = t.screen().change_count();
+    assert_eq!(t.screen().change_count(), before);
+    t.feed(b"a");
+    let fed = t.screen().change_count();
+    assert_ne!(fed, before);
+    // Taking the change doesn't make it look like a new one.
+    let _ = t.screen_mut().take_dirty();
+    assert_eq!(t.screen().change_count(), fed);
+    t.feed(b"b");
+    assert_ne!(t.screen().change_count(), fed);
+}
+
+#[test]
 fn ris_clears_the_password_prompt() {
     let mut t = term(10, 1);
     t.feed(b"\x1b]7700;password;1\x07\x1bc");

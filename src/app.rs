@@ -140,6 +140,17 @@ enum HintAction {
     Default,
 }
 
+/// What the highlighted matches in view depend on: when none of it changed,
+/// the matches are the same.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SearchViewKey {
+    query: String,
+    found: Option<(Point, Point)>,
+    display_offset: usize,
+    size: (usize, usize),
+    changes: u64,
+}
+
 /// A scrollback search: the query and the current match.
 struct Search {
     query: String,
@@ -568,6 +579,9 @@ struct TermWindow {
     selecting: bool,
     /// Scrollback search in progress.
     search: Option<Search>,
+    /// The highlighted matches last computed for the search bar, with what
+    /// they were computed from.
+    search_view: Option<(SearchViewKey, Matches)>,
     /// The last search's query and direction, for `n` and `N` in vi mode.
     last_search: Option<(String, Direction)>,
     /// Vi mode, when on: a keyboard cursor over the screen and scrollback.
@@ -999,6 +1013,7 @@ impl TermWindow {
             selection: None,
             selecting: false,
             search: None,
+            search_view: None,
             last_search: None,
             vi: None,
             hints: None,
@@ -1725,10 +1740,29 @@ impl TermWindow {
 
         let pad = self.padding();
         let search_bar = self.search.as_ref().map(Search::bar);
-        let matches = self
-            .search
-            .as_ref()
-            .map(|s| Matches::in_view(self.term.screen(), &s.query, s.found));
+        // Looking for matches costs a pass over the rows in view, which
+        // redraws for a blinking cursor or a new frame need not repeat.
+        let matches = match &self.search {
+            Some(s) => {
+                let screen = self.term.screen();
+                let key = SearchViewKey {
+                    query: s.query.clone(),
+                    found: s.found,
+                    display_offset: screen.display_offset(),
+                    size: (screen.cols(), screen.rows()),
+                    changes: screen.change_count(),
+                };
+                if self.search_view.as_ref().is_none_or(|(k, _)| *k != key) {
+                    let matches = Matches::in_view(screen, &s.query, s.found);
+                    self.search_view = Some((key, matches));
+                }
+                self.search_view.as_ref().map(|(_, m)| m)
+            }
+            None => {
+                self.search_view = None;
+                None
+            }
+        };
         let frame = Frame {
             screen: self.term.screen(),
             selection: self.selection.as_ref(),
@@ -1738,7 +1772,7 @@ impl TermWindow {
             link: self.hovered_link.as_ref().map(|l| (l.start, l.end)),
             mark: self.shift_mark,
             file_marks: Some(&self.file_marks),
-            matches: matches.as_ref(),
+            matches,
             vi_cursor: self.vi.as_ref().map(|vi| vi.cursor),
             label: self
                 .notice

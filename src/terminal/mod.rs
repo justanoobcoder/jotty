@@ -546,6 +546,8 @@ pub struct Screen {
     /// may be processed before (see [`Terminal::feed_until_decode`]).
     decoding: Option<graphics::Decode>,
     dirty: bool,
+    /// How many times `take_dirty` found the screen changed.
+    taken_changes: u64,
     /// How many history rows the view is scrolled back.
     display_offset: usize,
     /// Where the shell's prompt ended (OSC 133;B), as (row, column).
@@ -945,6 +947,7 @@ impl Screen {
             clipboard_write: ClipboardWrite::default(),
             decoding: None,
             dirty: true,
+            taken_changes: 0,
             display_offset: 0,
             prompt_end: None,
             click_events: None,
@@ -1360,7 +1363,17 @@ impl Screen {
 
     /// Whether anything visible changed since the last call.
     pub fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
+        let dirty = std::mem::take(&mut self.dirty);
+        self.taken_changes += u64::from(dirty);
+        dirty
+    }
+
+    /// A number that differs whenever the screen changed since it was last
+    /// read, whether or not `take_dirty` has seen the change yet. For
+    /// caching what is computed from the text.
+    #[must_use]
+    pub fn change_count(&self) -> u64 {
+        self.taken_changes + u64::from(self.dirty)
     }
 
     /// The cursor color requested by the program with OSC 12, if any.
