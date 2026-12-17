@@ -3151,6 +3151,9 @@ impl Screen {
         let bell = self.bell;
         // The window tells synchronized updates apart by this number.
         let synchronized_updates = self.synchronized_updates;
+        // Likewise for the selection, which a count that goes back would
+        // not tell apart from one that never changed.
+        let scroll_region_moves = self.scroll_region_moves;
         *self = Screen::new(self.cols, self.rows, scrollback);
         self.set_default_colors(default_colors);
         self.set_default_cursor_style(default_cursor_style);
@@ -3165,6 +3168,7 @@ impl Screen {
         self.title_changed = title_changed;
         self.bell = bell;
         self.synchronized_updates = synchronized_updates;
+        self.scroll_region_moves = scroll_region_moves;
     }
 
     /// The current attributes as SGR parameters, for DECRQSS replies.

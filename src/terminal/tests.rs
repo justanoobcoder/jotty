@@ -3380,6 +3380,17 @@ fn full_reset_keeps_counting_synchronized_updates() {
 }
 
 #[test]
+fn full_reset_keeps_counting_scroll_region_moves() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    let before = t.screen().scroll_region_moves();
+    assert_ne!(before, 0);
+    t.feed(b"\x1bc");
+    assert_eq!(t.screen().scroll_region_moves(), before);
+}
+
+#[test]
 fn every_entry_to_the_alternate_screen_starts_without_keyboard_flags() {
     for enter in ["\x1b[?47h", "\x1b[?1047h", "\x1b[?1049h"] {
         let mut t = term(10, 2);
