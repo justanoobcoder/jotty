@@ -649,6 +649,17 @@ impl MouseButton {
         }
     }
 
+    /// The number of the detailed protocol (`?5523`): 1 left, 2 middle,
+    /// 3 right; 0 for the wheel, which it reports apart.
+    pub fn number(self) -> u8 {
+        match self {
+            MouseButton::Left => 1,
+            MouseButton::Middle => 2,
+            MouseButton::Right => 3,
+            _ => 0,
+        }
+    }
+
     fn is_wheel(self) -> bool {
         self.code() >= 64
     }
