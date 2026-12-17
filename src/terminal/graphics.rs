@@ -122,6 +122,10 @@ pub struct Placement {
     pub is_virtual: bool,
     /// A sixel image, which text written over it erases.
     pub sixel: bool,
+    /// The id of the smooth scroll region (OSC 2254) the placement moves
+    /// with, 0 when it moves with none. The renderer clips the placement
+    /// to the region's rectangle.
+    pub region: u32,
 }
 
 impl Placement {
@@ -155,6 +159,18 @@ impl Placement {
             span(self.cols, w, self.offset.0, cell.0).max(1),
             span(self.rows, h, self.offset.1, cell.1).max(1),
         )
+    }
+
+    /// The lines and columns the placement covers, as the range along
+    /// the scroll direction of a region and the one across it.
+    fn extent(&self, horizontal: bool, cell: (u32, u32)) -> (Range<i64>, Range<i64>) {
+        let lines = self.lines(cell);
+        let columns = self.col as i64..(self.col + self.size_in_cells(cell).0 as usize) as i64;
+        if horizontal {
+            (columns, lines)
+        } else {
+            (lines, columns)
+        }
     }
 
     fn covers(&self, (line, col): (i64, usize), cell: (u32, u32)) -> bool {
@@ -502,6 +518,19 @@ struct Loading {
     command: Command,
     /// The base64 payload so far.
     payload: Vec<u8>,
+}
+
+/// A scroll region's rectangle in the coordinates of placements, for
+/// moving the images that move with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionWindow {
+    pub horizontal: bool,
+    /// The lines of the rectangle (columns, for a horizontal region).
+    pub along: Range<i64>,
+    /// The columns of the rectangle (lines, for a horizontal region).
+    pub across: Range<i64>,
+    /// `along` and the lines (columns) kept on its sides.
+    pub kept: Range<i64>,
 }
 
 /// The images and placements of one screen buffer.
@@ -872,6 +901,7 @@ impl Graphics {
             z: cmd.z,
             is_virtual: cmd.is_virtual,
             sixel: false,
+            region: 0,
         };
         if cmd.placement != 0 {
             self.placements
@@ -912,6 +942,7 @@ impl Graphics {
             z: 0,
             is_virtual: false,
             sixel: true,
+            region: 0,
         };
         let cell = self.cell;
         self.erase_sixels(placement.lines(cell), placement.columns(cell));
@@ -1091,6 +1122,74 @@ impl Graphics {
             }
             p.line -= n;
             p.lines(cell).end > top && p.line <= bottom
+        });
+        if self.placements.len() < before {
+            self.drop_unreachable();
+        }
+    }
+
+    /// Moves the placements that move with scroll region `id` by `n` lines
+    /// (columns for a horizontal region) towards the start, and makes the
+    /// ones that lie within the region's cross range and intersect its
+    /// range along the scroll direction move with it. Those that leave
+    /// `window.kept` are deleted.
+    pub fn scroll_region(&mut self, id: u32, window: &RegionWindow, n: i64) {
+        // Placements moved, perhaps down.
+        self.sixel_start = i64::MIN;
+        if self.sixel_end != i64::MIN {
+            self.sixel_end = i64::MAX;
+        }
+        let cell = self.cell;
+        let before = self.placements.len();
+        self.placements.retain_mut(|p| {
+            if p.is_virtual {
+                return true;
+            }
+            let (along, across) = p.extent(window.horizontal, cell);
+            if p.region != id {
+                let inside = across.start >= window.across.start && across.end <= window.across.end;
+                let touches = along.end > window.along.start && along.start < window.along.end;
+                if p.region != 0 || !inside || !touches {
+                    return true;
+                }
+                p.region = id;
+            }
+            let start = along.start - n;
+            let end = along.end - n;
+            if end <= window.kept.start || start >= window.kept.end {
+                return false;
+            }
+            if window.horizontal {
+                // A column left of the screen can't be placed.
+                match usize::try_from(start) {
+                    Ok(col) => p.col = col,
+                    Err(_) => return false,
+                }
+            } else {
+                p.line = start;
+            }
+            true
+        });
+        if self.placements.len() < before {
+            self.drop_unreachable();
+        }
+    }
+
+    /// Frees the placements that move with scroll region `id` of it: those
+    /// within its rectangle stay, the others are deleted.
+    pub fn release_region(&mut self, id: u32, window: &RegionWindow) {
+        let cell = self.cell;
+        let before = self.placements.len();
+        self.placements.retain_mut(|p| {
+            if p.region != id {
+                return true;
+            }
+            p.region = 0;
+            let (along, across) = p.extent(window.horizontal, cell);
+            along.start >= window.along.start
+                && along.end <= window.along.end
+                && across.start >= window.across.start
+                && across.end <= window.across.end
         });
         if self.placements.len() < before {
             self.drop_unreachable();
