@@ -4134,6 +4134,18 @@ fn images_in_other_columns_stay_and_discarding_clips_the_rest() {
 }
 
 #[test]
+fn images_taller_than_a_region_move_as_far_as_it_scrolls() {
+    let mut t = Terminal::new(6, 6, 100);
+    t.feed(b"\x1b[2;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=40,C=1;AAAA\x1b\\\x1b[1;1H");
+    osc2254(&mut t, "a=d:i=1:y=2:h=3:k=1");
+    let line = t.screen().graphics().placements()[0].line;
+    // Ten rows, more than the region and its kept rows hold.
+    osc2254(&mut t, "a=s:i=1:d=200");
+    let p = t.screen().graphics().placements()[0];
+    assert_eq!((p.line, p.region), (line - 10, 1));
+}
+
+#[test]
 fn moving_cells_is_counted_for_the_selection() {
     let mut t = lettered(6, 6);
     osc2254(&mut t, "a=d:i=1:y=2:h=4");

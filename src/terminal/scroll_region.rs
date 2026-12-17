@@ -764,10 +764,11 @@ impl Screen {
             region.pulled = region.pulled.min(self.primary.history.len());
         } else {
             let window = self.region_window(region);
-            // Whatever moves further is gone from the window as well.
-            let far = (len + 2 * region.capacity + 1) as i64;
+            // Images can be taller than the window, so they move the whole
+            // way; the bound only keeps line arithmetic from overflowing.
+            const FAR: i64 = 1 << 42;
             self.graphics_mut()
-                .scroll_region(region.id, &window, n.clamp(-far, far));
+                .scroll_region(region.id, &window, n.clamp(-FAR, FAR));
         }
         self.scroll_region_moves += 1;
         self.last_printed = None;
