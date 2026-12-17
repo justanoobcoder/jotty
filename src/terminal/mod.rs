@@ -2277,6 +2277,8 @@ impl Screen {
             self.scroll_regions_moved(top..=bottom, into_history);
         }
         let line = self.top_line();
+        // Before the history grows, which would show a pixel offset.
+        let scrolled_view = self.is_scrolled();
         let scrolled = self.grid_mut().scroll_up(top, bottom, n, &template, keep);
         self.scrolled_rows += scrolled as u64;
         if self.graphics().placements().is_empty() {
@@ -2294,11 +2296,11 @@ impl Screen {
                 .scroll(line + top as i64, line + bottom as i64, n);
         }
         self.move_prompt_end(top, bottom, -(n.min(bottom + 1 - top) as isize));
-        if keep && self.display_offset > 0 {
+        if keep && scrolled_view {
             // Keep the scrolled-back view still while output arrives.
             let max = self.primary.history.len();
             self.display_offset = (self.display_offset + scrolled).min(max);
-        } else {
+        } else if keep {
             self.scroll_px = 0;
         }
         self.dirty = true;

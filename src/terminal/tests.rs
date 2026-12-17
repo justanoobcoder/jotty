@@ -3585,6 +3585,37 @@ fn a_view_scrolled_by_pixels_only_is_scrolled_until_reset() {
     assert!(!t.screen().is_scrolled());
 }
 
+#[test]
+fn output_keeps_a_view_scrolled_by_pixels_only_still() {
+    let mut t = term(4, 2);
+    t.feed(b"1\r\n2\r\n3\r\n");
+    t.screen_mut().scroll_pixels(5, 10);
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        (0, 5)
+    );
+    t.feed(b"4\r\n");
+    // The view moved up with the line that arrived, by a whole row.
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        (1, 5)
+    );
+}
+
+#[test]
+fn output_in_margins_keeps_the_pixel_offset() {
+    let mut t = term(4, 4);
+    t.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n");
+    t.screen_mut().scroll_pixels(15, 10);
+    let view = (t.screen().display_offset(), t.screen().scroll_px());
+    assert_eq!(view, (1, 5));
+    t.feed(b"\x1b[2;3r\x1b[3;1H\n");
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        view
+    );
+}
+
 // ---- Smooth scroll regions (OSC 2254) ----------------------------------
 
 /// A terminal with cells of 10 by 20 pixels whose rows hold the letters
