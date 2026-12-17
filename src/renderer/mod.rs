@@ -693,6 +693,23 @@ impl ImageQuad {
     }
 }
 
+impl ImageQuad {
+    /// Cuts the quad to the rows between the `(top, bottom)` pixel lines.
+    /// Returns whether anything is left.
+    fn clip_rows(&mut self, (top, bottom): (f32, f32)) -> bool {
+        let [x, y, w, h] = self.rect;
+        let [u0, v0, u1, v1] = self.uv;
+        let (cut0, cut1) = (y.max(top), (y + h).min(bottom));
+        if cut0 >= cut1 {
+            return false;
+        }
+        let v = |py: f32| v0 + (py - y) / h * (v1 - v0);
+        self.rect = [x, cut0, w, cut1 - cut0];
+        self.uv = [u0, v(cut0), u1, v(cut1)];
+        true
+    }
+}
+
 /// The parts of images that placements show on the visible rows.
 fn placement_quads(frame: &Frame, m: CellMetrics, out: &mut Vec<ImageQuad>) {
     let screen = frame.screen;
@@ -709,7 +726,7 @@ fn placement_quads(frame: &Frame, m: CellMetrics, out: &mut Vec<ImageQuad>) {
         };
         let (dx, dy) = (p.offset.0 as f32, p.offset.1 as f32);
         let x = ox + p.col as f32 * cw + dx;
-        let y = oy + (p.line - top) as f32 * ch + dy;
+        let y = oy + frame.scroll_px as f32 + (p.line - top) as f32 * ch + dy;
         let [sx, sy, sw, sh] = p.source.map(|v| v as f32);
         let (w, h) = p.pixel_size((m.width, m.height));
         if let Some((rect, uv)) = ImageQuad::clipped(
@@ -782,6 +799,10 @@ pub struct Frame<'frame> {
     pub focused: bool,
     /// Grid origin in physical pixels.
     pub origin: (u32, u32),
+    /// How far the grid is drawn down from its place, in physical pixels,
+    /// less than a cell height; the part of the line above the top row
+    /// shows in the gap. The overlays stay where they are.
+    pub scroll_px: u32,
     /// First and last cell of a link to underline (Ctrl is held over it).
     pub link: Option<(Point, Point)>,
     /// A cell marked by Shift+click, drawn like the selection.
@@ -817,6 +838,38 @@ fn style_of(cell: &Cell) -> Style {
         cell.flags.contains(Flags::BOLD),
         cell.flags.contains(Flags::ITALIC),
     )
+}
+
+/// Cuts the quads in `vertices` (see [`Batch::quad`]) to the rows between
+/// the `(top, bottom)` pixel lines, adjusting texture coordinates, and
+/// drops those left with nothing.
+fn clip_rows(vertices: &mut Vec<f32>, (top, bottom): (f32, f32)) {
+    const QUAD: usize = 6 * VERTEX_FLOATS;
+    // The vertices on a quad's top edge (0, 1 and 3), and its bottom edge.
+    const TOP: [usize; 3] = [0, 1, 3];
+    const BOTTOM: [usize; 3] = [2, 4, 5];
+    let mut kept = 0;
+    for start in (0..vertices.len()).step_by(QUAD) {
+        let at = |i: usize, field: usize| start + i * VERTEX_FLOATS + field;
+        let (y0, y1) = (vertices[at(0, 1)], vertices[at(2, 1)]);
+        let (v0, v1) = (vertices[at(0, 3)], vertices[at(2, 3)]);
+        let (cut0, cut1) = (y0.max(top), y1.min(bottom));
+        if cut0 >= cut1 {
+            continue;
+        }
+        if (cut0, cut1) != (y0, y1) {
+            let v = |y: f32| v0 + (y - y0) / (y1 - y0) * (v1 - v0);
+            for (edge, y) in [(TOP, cut0), (BOTTOM, cut1)] {
+                for i in edge {
+                    vertices[at(i, 1)] = y;
+                    vertices[at(i, 3)] = v(y);
+                }
+            }
+        }
+        vertices.copy_within(start..start + QUAD, kept);
+        kept += QUAD;
+    }
+    vertices.truncate(kept);
 }
 
 /// Turns a frame into quads, in `layers.batch`: cell backgrounds, then
@@ -858,15 +911,25 @@ pub fn build(
         placement_quads(frame, m, &mut images);
     }
 
-    let cursor_at = |line: isize, row: usize, col: usize| match frame.vi_cursor {
+    let cursor_at = |line: isize, row: isize, col: usize| match frame.vi_cursor {
         Some(vi) => vi == Point { line, col },
-        None => block_cursor && row == cursor_row && col == cursor_col,
+        None => block_cursor && row == cursor_row as isize && col == cursor_col,
     };
+    let shift = frame.scroll_px as f32;
 
-    for y in 0..screen.rows() {
-        let row = screen.visible_row(y);
-        let line = y as isize - offset;
-        let py = oy + y as f32 * ch;
+    // With a shifted grid, the line above the top row shows in the gap.
+    let first = if frame.scroll_px > 0 { -1 } else { 0 };
+    for y in first..screen.rows() as isize {
+        let row = if y < 0 {
+            match screen.row_at(y - offset) {
+                Some(row) => row,
+                None => continue,
+            }
+        } else {
+            screen.visible_row(y as usize)
+        };
+        let line = y - offset;
+        let py = oy + shift + y as f32 * ch;
         shapes.shape(screen, row.cells(), screen.cols(), glyphs);
         // The placeholder cell to the left, which the next one continues.
         let mut placeholder: Option<PlaceholderCell> = None;
@@ -1036,7 +1099,7 @@ pub fn build(
         } else {
             1.0
         };
-        let (px, py) = (ox + col as f32 * cw, oy + cursor_row as f32 * ch);
+        let (px, py) = (ox + col as f32 * cw, oy + shift + cursor_row as f32 * ch);
         let (width, beam) = (cw * span, beam_width(stroke).min(cw));
         match (frame.focused, screen.cursor_style().shape) {
             (true, CursorShape::Beam) => front.rect(px, py, beam, ch, cursor_color),
@@ -1051,6 +1114,13 @@ pub fn build(
                 front.rect(px + width - stroke, py, stroke, ch, cursor_color);
             }
         }
+    }
+
+    if frame.scroll_px > 0 {
+        let grid = (oy, oy + screen.rows() as f32 * ch);
+        clip_rows(&mut back.vertices, grid);
+        clip_rows(&mut front.vertices, grid);
+        images.retain_mut(|image| image.clip_rows(grid));
     }
 
     if let Some(hints) = frame.hints {
@@ -1279,7 +1349,7 @@ fn draw_preedit(
     let cols = screen.cols();
     let (row, start) = screen.cursor();
     let (cw, ch) = (m.width as f32, m.height as f32);
-    let py = frame.origin.1 as f32 + row as f32 * ch;
+    let py = frame.origin.1 as f32 + frame.scroll_px as f32 + row as f32 * ch;
     let col_x = |col: usize| frame.origin.0 as f32 + col as f32 * cw;
     let PreeditLayout {
         parts,
@@ -1644,6 +1714,7 @@ mod tests {
             preedit: None,
             focused: true,
             origin: (0, 0),
+            scroll_px: 0,
             link: None,
             mark: None,
             file_marks: None,
@@ -2047,6 +2118,32 @@ mod tests {
         f.origin = (5, 7);
         let batch = build_batch(&f, &theme(), METRICS, &mut FakeGlyphs::default());
         assert_eq!(quad_at(&batch, 0).0, (5.0, 7.0));
+    }
+
+    #[test]
+    fn scroll_px_shifts_the_rows_and_clips_them_to_the_grid() {
+        let mut term = Terminal::new(4, 2, 10);
+        term.feed(b"\x1b[?25l\x1b[41ma\r\nb\r\nc");
+        let mut f = frame(term.screen());
+        f.origin = (0, 10);
+        f.scroll_px = 5;
+        let batch = build_batch(&f, &theme(), METRICS, &mut FakeGlyphs::default());
+        let mut tops = Vec::new();
+        for quad in batch.vertices.chunks(6 * VERTEX_FLOATS) {
+            let ys: Vec<f32> = quad.chunks(VERTEX_FLOATS).map(|v| v[1]).collect();
+            let (top, bottom) = (
+                ys.iter().copied().fold(f32::MAX, f32::min),
+                ys.iter().copied().fold(f32::MIN, f32::max),
+            );
+            assert!(
+                top >= 10.0 && bottom <= 50.0,
+                "{top}..{bottom} is outside the grid"
+            );
+            tops.push((top, bottom));
+        }
+        // The line above is cut to the 5 pixels that show; the last row at
+        // the bottom to the grid's end.
+        assert_eq!(tops[..3], [(10.0, 15.0), (15.0, 35.0), (35.0, 50.0)]);
     }
 
     #[test]

@@ -83,6 +83,23 @@ enum Introducer {
 }
 
 /// The introducer `bytes` start with, if any.
+/// The view after scrolling `delta` pixels (positive is up, into the
+/// history) from `offset` rows and `px` pixels, for rows `cell_height`
+/// pixels high and `max` rows of history: the new row offset and the pixels
+/// beyond it. Stops at the bottom and at the top of the history, where
+/// there are no pixels beyond.
+fn scrolled_by_pixels(
+    offset: usize,
+    px: u32,
+    delta: i64,
+    cell_height: u32,
+    max: usize,
+) -> (usize, u32) {
+    let cell = i64::from(cell_height.max(1));
+    let total = (offset as i64 * cell + i64::from(px) + delta).clamp(0, max as i64 * cell);
+    ((total / cell) as usize, (total % cell) as u32)
+}
+
 fn introducer(bytes: &[u8]) -> Option<Introducer> {
     // Nearly every `ESC` starts another sequence: rule those out by their
     // second byte before comparing whole introducers.
@@ -552,6 +569,9 @@ pub struct Screen {
     taken_changes: u64,
     /// How many history rows the view is scrolled back.
     display_offset: usize,
+    /// How many pixels the view is scrolled further back, less than a row
+    /// (touchpad scrolling). See [`Screen::scroll_px`].
+    scroll_px: u32,
     /// Where the shell's prompt ended (OSC 133;B), as (row, column).
     prompt_end: Option<(usize, usize)>,
     /// How the shell asked for clicks at its prompt to be reported
@@ -969,6 +989,7 @@ impl Screen {
             dirty: true,
             taken_changes: 0,
             display_offset: 0,
+            scroll_px: 0,
             prompt_end: None,
             click_events: None,
             password_prompt: false,
@@ -1151,8 +1172,40 @@ impl Screen {
     pub fn scroll_display(&mut self, delta: isize) {
         let max = self.grid().history.len();
         let new = self.display_offset.saturating_add_signed(delta).min(max);
-        if new != self.display_offset {
+        if new != self.display_offset || self.scroll_px != 0 {
             self.display_offset = new;
+            self.scroll_px = 0;
+            self.dirty = true;
+        }
+    }
+
+    /// How many pixels the view is scrolled further back than
+    /// [`Screen::display_offset`] rows, less than a row: the content is drawn
+    /// that far down, showing part of the line above. Zero at the top of
+    /// the history, where there is no such line.
+    #[must_use]
+    pub fn scroll_px(&self) -> u32 {
+        if self.display_offset < self.grid().history.len() {
+            self.scroll_px
+        } else {
+            0
+        }
+    }
+
+    /// Scrolls the view into history by `delta` pixels (positive is up),
+    /// with rows `cell_height` pixels high.
+    pub fn scroll_pixels(&mut self, delta: i64, cell_height: u32) {
+        let max = self.grid().history.len();
+        let (offset, px) = scrolled_by_pixels(
+            self.display_offset,
+            self.scroll_px(),
+            delta,
+            cell_height,
+            max,
+        );
+        if (offset, px) != (self.display_offset, self.scroll_px) {
+            self.display_offset = offset;
+            self.scroll_px = px;
             self.dirty = true;
         }
     }
@@ -2070,6 +2123,7 @@ impl Screen {
         self.tabs
             .extend((old_cols..cols).map(|c| c % 8 == 0 && c != 0));
         self.display_offset = 0;
+        self.scroll_px = 0;
         self.dirty = true;
     }
 
@@ -2216,6 +2270,8 @@ impl Screen {
             // Keep the scrolled-back view still while output arrives.
             let max = self.primary.history.len();
             self.display_offset = (self.display_offset + scrolled).min(max);
+        } else {
+            self.scroll_px = 0;
         }
         self.dirty = true;
     }
@@ -2811,6 +2867,7 @@ impl Screen {
             self.password_prompt = false;
         }
         self.display_offset = 0;
+        self.scroll_px = 0;
         self.dirty = true;
     }
 
@@ -3379,6 +3436,7 @@ impl Perform for Screen {
                     3 => {
                         self.grid_mut().clear_history();
                         self.display_offset = 0;
+                        self.scroll_px = 0;
                         let top = self.top_line();
                         self.graphics_mut().clear(i64::MIN, top);
                     }
