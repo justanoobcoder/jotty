@@ -40,7 +40,8 @@ again).
   status queries: DSR, DA, XTVERSION, DECRQM, OSC 4/10/11/12 color queries,
   DECRQSS for SGR, the scroll region and the cursor style, XTSMGRAPHICS,
   `CSI 14/16/18 t` size reports, the kitty keyboard flags query `CSI ? u`,
-  XTQMODKEYS, the OSC 99 `p=?` query, and kitty graphics replies),
+  XTQMODKEYS, the OSC 99 `p=?` query, the OSC 2254 queries, and kitty
+  graphics replies),
   `take_title()` (also set by popping the title stack, `CSI 23 t`),
   `take_bell()`, `take_notifications()` (notifications to show, close or
   list: OSC 9, 777 and 99), `take_clipboard_write()` (OSC 52),
@@ -52,6 +53,17 @@ again).
   When a table fills up, `collect_strings` drops what no cell, template or
   saved cursor refers to and renumbers the rest.
 - the scrollback view offset, and the prompt marker from OSC 133;B.
+- the smooth scroll regions of the screen in use (OSC 2254, see
+  `scroll_region.rs`): each has a rectangle in cells, a direction, a pixel
+  offset smaller than a cell, a position, and the rows (columns) kept on both
+  sides as copies of cells, so that they come back when scrolling reverses.
+  The cell size in pixels, set by the window, gives the unit of the offsets.
+  Scrolling moves whole rows of cells in the grid and the offset is left for
+  the renderer to draw, with `Screen::scroll_regions()` and
+  `Screen::scroll_region_edge()`. Operations that move rows under a region
+  discard what it kept, and changes of the screen size, the screen in use and
+  the cell size remove all regions. With no region defined the hooks in
+  scrolling and editing cost one check.
 
 Each `Row` also keeps the last OSC 133 mark set on it (prompt, command line
 or output start), which moves into the history with the row and is cleared

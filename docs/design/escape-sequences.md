@@ -95,6 +95,35 @@ is the command line (sent by fish 4, otherwise read from the screen after
 the `OSC 133 ; B` mark) and the body says how long it took and whether it
 failed.
 
+**Smooth scrolling (OSC 2254).** `OSC 2254 ; key=value:key=value ST` is
+kitty's smooth scrolling protocol (`terminal/scroll_region.rs`), whose
+specification is still under review, so the details may change. A program
+defines up to four rectangular regions (`a=d`), scrolls them by pixels
+(`a=s`, by `d` or to the position `P`), removes them (`a=r`) and queries them
+(`a=q`). The cells of a region move by whole rows (columns, with `o=h`) and
+the rest of a row is the region's pixel offset, which the renderer draws.
+Rows that move out are kept, up to the capacity `k` on each side, and come
+back when they move in again; a full-width region at the top of the main
+screen puts its rows into the scrollback instead, unless it is defined with
+`p=1`, and takes back only those. The kept rows are discarded, and the region
+drawn unshifted, when the rows of the screen move under it (line feeds at the
+bottom, SU, SD, IL, DL), when the screen is erased (ED 2, 3, 22 or DECALN)
+and, for horizontal regions, by ICH, DCH and insert mode. All regions are
+removed by RIS and DECSTR, by switching between the main and alternate
+screens, by a resize and by a font size change. Commands that are malformed
+are ignored entirely and nothing is answered except queries: a plain query
+`a=q` gets `a=q:n=4` (before the reply to a device attributes request sent
+along with it), a feature query `a=q:e=...` the supported keys with
+non-default values, and `a=q:i=N` the state of a region
+(`a=q:i=N:P=position:r=offset:b=before:f=after`). Wide characters crossing the
+rectangle's side edges are erased when it scrolls. Images that lie in the
+region's columns and reach its rows move with it; they are deleted once past
+the kept rows, and when a region is removed or discards its rows, those that
+reach out of its rectangle are deleted rather than cut. A selection is
+cleared when a region moves cells, instead of moving with them. Images of
+regions that use the scrollback move with the rows as they do for SU, not
+with the region.
+
 **Clipboard.** OSC 52 reads (`OSC 52 ; c ; ?`) are always refused, since
 any program, or a file shown with `cat`, could read the clipboard. With
 `osc52 = false` writes are dropped too; the terminfo entry still
