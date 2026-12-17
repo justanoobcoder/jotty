@@ -3566,3 +3566,15 @@ fn row_scrolling_drops_the_pixel_offset() {
         (0, 0)
     );
 }
+
+#[test]
+fn a_view_scrolled_by_pixels_only_is_scrolled_until_reset() {
+    let mut t = term(4, 2);
+    t.feed(b"1\r\n2\r\n3\r\n");
+    assert!(!t.screen().is_scrolled());
+    t.screen_mut().scroll_pixels(5, 10);
+    assert_eq!(t.screen().display_offset(), 0);
+    assert!(t.screen().is_scrolled());
+    t.screen_mut().reset_display();
+    assert!(!t.screen().is_scrolled());
+}

@@ -82,7 +82,6 @@ enum Introducer {
     Partial(&'static [u8]),
 }
 
-/// The introducer `bytes` start with, if any.
 /// The view after scrolling `delta` pixels (positive is up, into the
 /// history) from `offset` rows and `px` pixels, for rows `cell_height`
 /// pixels high and `max` rows of history: the new row offset and the pixels
@@ -100,6 +99,7 @@ fn scrolled_by_pixels(
     ((total / cell) as usize, (total % cell) as u32)
 }
 
+/// The introducer `bytes` start with, if any.
 fn introducer(bytes: &[u8]) -> Option<Introducer> {
     // Nearly every `ESC` starts another sequence: rule those out by their
     // second byte before comparing whole introducers.
@@ -1177,6 +1177,13 @@ impl Screen {
             self.scroll_px = 0;
             self.dirty = true;
         }
+    }
+
+    /// Whether the view is scrolled back from the live screen, by rows or
+    /// by pixels.
+    #[must_use]
+    pub fn is_scrolled(&self) -> bool {
+        self.display_offset > 0 || self.scroll_px() > 0
     }
 
     /// How many pixels the view is scrolled further back than

@@ -2209,6 +2209,8 @@ impl TermWindow {
     /// none. The names on the screen are checked on the file system off
     /// the event loop first, so the labels come up once that is done.
     fn start_hints(&mut self, shared: &mut Shared, lookup: Lookup) {
+        // The labels are drawn on whole rows.
+        self.term.screen_mut().scroll_display(0);
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
         let check = |text: &str| self.resolve_path(text, &cwd, &wanted);
@@ -2576,7 +2578,7 @@ impl TermWindow {
     }
 
     fn scroll_to_bottom(&mut self) {
-        if self.term.screen().display_offset() > 0 {
+        if self.term.screen().is_scrolled() {
             self.term.screen_mut().reset_display();
             self.request_redraw();
         }
