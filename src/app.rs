@@ -307,6 +307,8 @@ fn paste_mime(offered: &[String]) -> Option<String> {
 struct Accumulated {
     vertical: f64,
     horizontal: f64,
+    /// Touchpad pixels not yet given to the view, less than one.
+    pixels: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -1853,6 +1855,7 @@ impl TermWindow {
             preedit: self.ime.preedit.as_ref(),
             focused: self.focused,
             origin: (pad, pad),
+            scroll_px: self.scroll_px(),
             link: self.hovered_link.as_ref().map(|l| (l.start, l.end)),
             mark: self.shift_mark,
             file_marks: Some(&self.file_marks),
@@ -2206,6 +2209,8 @@ impl TermWindow {
     /// none. The names on the screen are checked on the file system off
     /// the event loop first, so the labels come up once that is done.
     fn start_hints(&mut self, shared: &mut Shared, lookup: Lookup) {
+        // The labels are drawn on whole rows.
+        self.term.screen_mut().scroll_display(0);
         let cwd = OnceCell::new();
         let wanted = RefCell::default();
         let check = |text: &str| self.resolve_path(text, &cwd, &wanted);
@@ -2573,7 +2578,7 @@ impl TermWindow {
     }
 
     fn scroll_to_bottom(&mut self) {
-        if self.term.screen().display_offset() > 0 {
+        if self.term.screen().is_scrolled() {
             self.term.screen_mut().reset_display();
             self.request_redraw();
         }
@@ -2645,6 +2650,13 @@ impl TermWindow {
         true
     }
 
+    /// How many pixels the grid is drawn down from its place; see
+    /// [`Screen::scroll_px`].
+    fn scroll_px(&self) -> u32 {
+        let most = self.renderer.cell().height.saturating_sub(1);
+        self.term.screen().scroll_px().min(most)
+    }
+
     /// The visible cell under a surface-local position, as (column, row).
     fn cell_at(&self, (x, y): (f64, f64)) -> (usize, usize) {
         let scale = self.scale;
@@ -2652,7 +2664,8 @@ impl TermWindow {
         let cell = self.renderer.cell();
         let screen = self.term.screen();
         let col = ((x * scale - pad) / f64::from(cell.width)).floor().max(0.0) as usize;
-        let row = ((y * scale - pad) / f64::from(cell.height))
+        let shift = f64::from(self.scroll_px());
+        let row = ((y * scale - pad - shift) / f64::from(cell.height))
             .floor()
             .max(0.0) as usize;
         (col.min(screen.cols() - 1), row.min(screen.rows() - 1))
@@ -2667,7 +2680,9 @@ impl TermWindow {
         let width = (screen.cols() * cell.width as usize).max(1);
         let height = (screen.rows() * cell.height as usize).max(1);
         let px = (x * self.scale - pad).floor().max(0.0) as usize;
-        let py = (y * self.scale - pad).floor().max(0.0) as usize;
+        let py = (y * self.scale - pad - f64::from(self.scroll_px()))
+            .floor()
+            .max(0.0) as usize;
         (px.min(width - 1), py.min(height - 1))
     }
 
@@ -3519,6 +3534,12 @@ impl TermWindow {
     }
 
     fn scroll(&mut self, axis: &AxisScroll) {
+        let touchpad = axis.value120 == 0 && axis.discrete == 0;
+        // Hint labels sit on whole rows, so they keep scrolling by rows.
+        if touchpad && !self.term.screen().is_alt_screen() && self.hints.is_none() {
+            self.scroll_pixels(axis);
+            return;
+        }
         let lines = self.scroll_steps(axis, Axis::Vertical, 3.0);
         if lines == 0 {
             return;
@@ -3538,6 +3559,28 @@ impl TermWindow {
             if self.term.screen_mut().take_dirty() {
                 self.request_redraw();
             }
+        }
+    }
+
+    /// Scrolls the history by the pixels a touchpad moved.
+    fn scroll_pixels(&mut self, axis: &AxisScroll) {
+        let accum = &mut self.scroll_accum.pixels;
+        if axis.stop {
+            *accum = 0.0;
+        }
+        // Positive is toward the bottom, which moves the content up.
+        *accum -= axis.absolute * self.scale;
+        let pixels = accum.trunc();
+        *accum -= pixels;
+        if pixels == 0.0 {
+            return;
+        }
+        let cell_height = self.renderer.cell().height;
+        self.term
+            .screen_mut()
+            .scroll_pixels(pixels as i64, cell_height);
+        if self.term.screen_mut().take_dirty() {
+            self.request_redraw();
         }
     }
 

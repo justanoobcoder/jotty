@@ -13,6 +13,9 @@
 Shift+click works across a long stretch of history without dragging. A
 plain click or Escape cancels the first mark.
 
+A touchpad scrolls the history smoothly, by pixels rather than whole lines;
+a mouse wheel moves three lines per notch.
+
 The selection stays put while output arrives, and follows its text as it
 scrolls into the history.
 

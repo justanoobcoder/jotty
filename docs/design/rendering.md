@@ -26,6 +26,15 @@ three overlays drawn over the text: the labels of [hints](links-and-hints.md),
 the vi-mode label at the top right, and the dialog in the middle that asks
 before [closing](windows.md).
 
+**Sub-row offset.** Touchpad scrolling moves the view by pixels: the
+screen keeps `scroll_px` (less than a cell height, zero at the top of the
+history and after any scroll by rows) next to `display_offset`, and
+`Frame::scroll_px` carries it. The builder draws the grid, cursor and
+images that far down, adds the line above the top row, and then cuts the
+grid's quads to its rectangle (adjusting texture coordinates), so both
+backends need nothing more and nothing spills into the padding. The
+overlays are not shifted. Mouse positions subtract the offset in `cell_at`.
+
 Images become quads too (mode 3), with the image's uid recorded in
 `Batch::images`. By z-index they go under the cell backgrounds (below
 −2³⁰), between backgrounds and text (below 0), or over the text, and are

@@ -4,7 +4,7 @@ use super::{
     Cell, ClipboardWrite, Color, CursorShape, CursorStyle, DefaultColors, Extra, Fed,
     FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseEncoding,
     MouseMode, Notification, NotifyRequest, Row, Sound, Terminal, Underline, Urgency, alone_width,
-    never_joins,
+    never_joins, scrolled_by_pixels,
 };
 use crate::color::Rgb;
 use crate::search::Direction;
@@ -3528,4 +3528,53 @@ fn the_keyboard_flag_stack_drops_its_oldest_entry_when_full() {
     }
     t.feed(b"\x1b[<u");
     assert_eq!(t.screen().keyboard_flags(), 0);
+}
+
+#[test]
+fn pixel_scrolling_carries_whole_rows_and_keeps_the_rest() {
+    // 20 px rows, 5 rows of history.
+    assert_eq!(scrolled_by_pixels(0, 0, 45, 20, 5), (2, 5));
+    assert_eq!(scrolled_by_pixels(2, 5, -10, 20, 5), (1, 15));
+    assert_eq!(scrolled_by_pixels(1, 15, 10, 20, 5), (2, 5));
+}
+
+#[test]
+fn pixel_scrolling_stops_at_the_bottom_and_the_top() {
+    assert_eq!(scrolled_by_pixels(0, 7, -30, 20, 5), (0, 0));
+    assert_eq!(scrolled_by_pixels(4, 10, 500, 20, 5), (5, 0));
+    assert_eq!(scrolled_by_pixels(0, 0, 10, 20, 0), (0, 0));
+}
+
+#[test]
+fn row_scrolling_drops_the_pixel_offset() {
+    let mut t = term(4, 2);
+    t.feed(b"1\r\n2\r\n3\r\n4\r\n");
+    t.screen_mut().scroll_pixels(25, 10);
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        (2, 5)
+    );
+    t.screen_mut().scroll_display(1);
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        (3, 0)
+    );
+    t.screen_mut().scroll_pixels(-5, 10);
+    t.screen_mut().reset_display();
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        (0, 0)
+    );
+}
+
+#[test]
+fn a_view_scrolled_by_pixels_only_is_scrolled_until_reset() {
+    let mut t = term(4, 2);
+    t.feed(b"1\r\n2\r\n3\r\n");
+    assert!(!t.screen().is_scrolled());
+    t.screen_mut().scroll_pixels(5, 10);
+    assert_eq!(t.screen().display_offset(), 0);
+    assert!(t.screen().is_scrolled());
+    t.screen_mut().reset_display();
+    assert!(!t.screen().is_scrolled());
 }
