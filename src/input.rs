@@ -745,6 +745,108 @@ pub fn encode_mouse(
     Some(bytes)
 }
 
+/// What a detailed mouse event (`?5523`) reports, besides where it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailedKind {
+    /// `button` is the protocol's number: 1 left, 2 middle, 3 right.
+    Press {
+        button: u8,
+        count: u32,
+    },
+    Release {
+        button: u8,
+        count: u32,
+    },
+    Motion,
+    /// `dx` and `dy` are in `unit` (1: 1/120 of a wheel click, 2: pixels).
+    Scroll {
+        dx: i64,
+        dy: i64,
+        unit: u8,
+        source: u8,
+        phase: u8,
+        flags: u8,
+    },
+    Enter,
+    Leave,
+}
+
+/// A pointer event in kitty's detailed encoding.
+#[derive(Debug, Clone, Copy)]
+pub struct DetailedMouseEvent {
+    pub kind: DetailedKind,
+    /// Never 0.
+    pub serial: u32,
+    /// The cell under the pointer (0-based, on the screen).
+    pub col: usize,
+    pub row: usize,
+    /// The pointer in pixels from the first cell, negative above or left
+    /// of it.
+    pub x: i64,
+    pub y: i64,
+    /// The buttons held after the event, as a bit field.
+    pub buttons: u32,
+    pub mods: Modifiers,
+    /// The compositor's timestamp.
+    pub time_ms: u32,
+}
+
+/// A value that may be negative: its magnitude, then `:1` if it is.
+fn signed(value: i64) -> String {
+    if value < 0 {
+        format!("{}:1", -value)
+    } else {
+        value.to_string()
+    }
+}
+
+/// Encodes a pointer event for a program that enabled `?5523`.
+#[must_use]
+pub fn encode_detailed(event: &DetailedMouseEvent) -> Vec<u8> {
+    let m = event.mods;
+    let mods = 1
+        + u32::from(m.shift)
+        + 2 * u32::from(m.alt)
+        + 4 * u32::from(m.ctrl)
+        + 8 * u32::from(m.logo)
+        + 64 * u32::from(m.caps_lock)
+        + 128 * u32::from(m.num_lock);
+    let (kind, extra) = match event.kind {
+        DetailedKind::Press { button, count } => (1, format!(";{button};{count}")),
+        DetailedKind::Release { button, count } => (2, format!(";{button};{count}")),
+        DetailedKind::Motion => (3, String::new()),
+        DetailedKind::Scroll {
+            dx,
+            dy,
+            unit,
+            source,
+            phase,
+            flags,
+        } => (
+            4,
+            format!(
+                ";{};{};{unit};{source};{phase};{flags}",
+                signed(dx),
+                signed(dy)
+            ),
+        ),
+        DetailedKind::Enter => (5, String::new()),
+        DetailedKind::Leave => (6, String::new()),
+    };
+    format!(
+        "\x1b[>{kind}:{};{};{};{};{};{};{mods};{}:{}{extra}M",
+        event.serial,
+        event.col + 1,
+        event.row + 1,
+        signed(event.x),
+        signed(event.y),
+        event.buttons,
+        event.time_ms / 1000,
+        event.time_ms % 1000 * 1000,
+    )
+    .into_bytes()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1524,5 +1626,83 @@ mod tests {
         );
         // ESC is kept without bracketed paste.
         assert_eq!(encode_paste("\x1b\n", /* bracketed= */ false), b"\x1b\r");
+    }
+
+    #[test]
+    fn detailed_events_match_the_spec_examples() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        let event = |kind, serial, x, y, buttons, mods, time_ms| DetailedMouseEvent {
+            kind,
+            serial,
+            col: 9,
+            row: 4,
+            x,
+            y,
+            buttons,
+            mods,
+            time_ms,
+        };
+        let none = Modifiers::default();
+        let encode = |e| String::from_utf8(encode_detailed(&e)).unwrap();
+        let press = DetailedKind::Press {
+            button: 1,
+            count: 1,
+        };
+        assert_eq!(
+            encode(event(press, 101, 95, 83, 1, none, 4016)),
+            "\x1b[>1:101;10;5;95;83;1;1;4:16000;1;1M"
+        );
+        let right = DetailedKind::Press {
+            button: 3,
+            count: 1,
+        };
+        assert_eq!(
+            encode(event(right, 107, 95, 83, 4, ctrl, 7100)),
+            "\x1b[>1:107;10;5;95;83;4;5;7:100000;3;1M"
+        );
+        let release = DetailedKind::Release {
+            button: 3,
+            count: 2,
+        };
+        assert_eq!(
+            encode(event(release, 110, 95, 83, 0, ctrl, 7420)),
+            "\x1b[>2:110;10;5;95;83;0;5;7:420000;3;2M"
+        );
+        // Negative positions carry the sign as a sub-parameter.
+        assert_eq!(
+            encode(event(DetailedKind::Motion, 103, -30, 83, 1, none, 4040)),
+            "\x1b[>3:103;10;5;30:1;83;1;1;4:40000M"
+        );
+        let scroll = |dy, unit, source, phase, flags| DetailedKind::Scroll {
+            dx: 0,
+            dy,
+            unit,
+            source,
+            phase,
+            flags,
+        };
+        assert_eq!(
+            encode(event(scroll(120, 1, 1, 0, 0), 111, 95, 83, 0, none, 9520)),
+            "\x1b[>4:111;10;5;95;83;0;1;9:520000;0;120;1;1;0;0M"
+        );
+        assert_eq!(
+            encode(event(scroll(-30, 1, 1, 0, 0), 112, 95, 83, 0, none, 9830)),
+            "\x1b[>4:112;10;5;95;83;0;1;9:830000;0;30:1;1;1;0;0M"
+        );
+        assert_eq!(
+            encode(event(scroll(0, 2, 2, 1, 0), 113, 95, 83, 0, none, 12000)),
+            "\x1b[>4:113;10;5;95;83;0;1;12:0;0;0;2;2;1;0M"
+        );
+        assert_eq!(
+            encode(event(scroll(-42, 2, 2, 2, 2), 114, 95, 83, 0, none, 12008)),
+            "\x1b[>4:114;10;5;95;83;0;1;12:8000;0;42:1;2;2;2;2M"
+        );
+        assert_eq!(
+            encode(event(DetailedKind::Leave, 117, 95, 83, 0, none, 15000)),
+            "\x1b[>6:117;10;5;95;83;0;1;15:0M"
+        );
     }
 }
