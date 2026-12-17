@@ -1079,11 +1079,12 @@ pub fn build(
                          back: &mut Batch,
                          front: &mut Batch,
                          images: &mut Vec<ImageQuad>,
-                         edge: bool| {
+                         edge: bool,
+                         columns: Range<usize>| {
         shapes.shape(screen, cells, screen.cols(), glyphs);
         // The placeholder cell to the left, which the next one continues.
         let mut placeholder: Option<PlaceholderCell> = None;
-        for x in 0..screen.cols() {
+        for x in columns {
             let cell = cells.get(x).copied().unwrap_or_default();
             if cell.flags.contains(Flags::WIDE_SPACER) {
                 continue;
@@ -1250,6 +1251,7 @@ pub fn build(
             front,
             &mut images,
             false,
+            0..screen.cols(),
         );
     }
 
@@ -1309,7 +1311,7 @@ pub fn build(
         if r.horizontal {
             // The line before is the column left of the rectangle, the one
             // after it the column right of it; each cell is drawn in the
-            // rectangle's first column, then moved there.
+            // rectangle's first column (the only one drawn), then moved there.
             let column = if r.d.0 > 0.0 {
                 -cw
             } else {
@@ -1327,6 +1329,7 @@ pub fn build(
                     front,
                     &mut images,
                     true,
+                    region.col..region.col + 1,
                 );
             }
             let d = (r.d.0 + column, 0.0);
@@ -1350,6 +1353,7 @@ pub fn build(
                 front,
                 &mut images,
                 true,
+                0..screen.cols(),
             );
             shift_quads(&mut back.vertices, b0, r.clip, r.d, false);
             shift_quads(&mut front.vertices, f0, r.clip, r.d, false);
