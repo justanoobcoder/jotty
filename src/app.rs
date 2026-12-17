@@ -339,6 +339,19 @@ struct DetailedMouse {
     source: Option<u8>,
 }
 
+impl DetailedMouse {
+    /// The press count kept for `button`; 1 for a button that has none.
+    fn count(&self, button: MouseButton) -> u32 {
+        button.index().map_or(1, |i| self.counts[i])
+    }
+
+    fn set_count(&mut self, button: MouseButton, count: u32) {
+        if let Some(i) = button.index() {
+            self.counts[i] = count;
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Axis {
     Vertical,
@@ -3554,7 +3567,7 @@ impl TermWindow {
                     _ => 1,
                 };
                 self.detail.last_press = Some((time, button, pixel, count));
-                self.detail.counts[usize::from(button.number() - 1)] = count;
+                self.detail.set_count(button, count);
                 DetailedKind::Press {
                     button: button.number(),
                     count,
@@ -3562,7 +3575,7 @@ impl TermWindow {
             }
             MouseAction::Release(button) => DetailedKind::Release {
                 button: button.number(),
-                count: self.detail.counts[usize::from(button.number() - 1)],
+                count: self.detail.count(button),
             },
             MouseAction::Motion(held) => {
                 let wanted = match self.term.screen().modes.mouse {
@@ -5695,7 +5708,7 @@ impl TermWindow {
                 // grab, so the release won't come: report it now.
                 if self.detail.inside {
                     while let Some(button) = self.held_buttons.pop() {
-                        let count = self.detail.counts[usize::from(button.number() - 1)];
+                        let count = self.detail.count(button);
                         let release = DetailedKind::Release {
                             button: button.number(),
                             count,

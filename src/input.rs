@@ -660,6 +660,17 @@ impl MouseButton {
         }
     }
 
+    /// The slot of a button in per-button state: `number() - 1`, or `None`
+    /// for the wheel.
+    pub fn index(self) -> Option<usize> {
+        match self {
+            MouseButton::Left => Some(0),
+            MouseButton::Middle => Some(1),
+            MouseButton::Right => Some(2),
+            _ => None,
+        }
+    }
+
     fn is_wheel(self) -> bool {
         self.code() >= 64
     }
