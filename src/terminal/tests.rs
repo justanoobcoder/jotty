@@ -1607,9 +1607,15 @@ fn mouse_modes() {
     assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Legacy);
     t.feed(b"\x1b[?9h");
     assert_eq!(t.screen().modes.mouse, MouseMode::X10);
+    // The detailed encoding keeps the others' values.
+    t.feed(b"\x1b[?1006h\x1b[?5523h\x1b[?5523$p");
+    assert!(t.screen().modes.detailed_mouse);
+    assert_eq!(t.screen().modes.mouse_encoding, MouseEncoding::Sgr);
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b[?5523;1$y");
     // A full reset turns reporting off.
     t.feed(b"\x1b[?1002h\x1bc");
     assert_eq!(t.screen().modes.mouse, MouseMode::Off);
+    assert!(!t.screen().modes.detailed_mouse);
 }
 
 /// A 1×1 RGB image with id 1, as a kitty graphics transmission.
