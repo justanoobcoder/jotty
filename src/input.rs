@@ -658,7 +658,10 @@ impl MouseButton {
             MouseButton::Left => 1,
             MouseButton::Middle => 2,
             MouseButton::Right => 3,
-            _ => 0,
+            MouseButton::WheelUp
+            | MouseButton::WheelDown
+            | MouseButton::WheelLeft
+            | MouseButton::WheelRight => 0,
         }
     }
 
@@ -669,7 +672,10 @@ impl MouseButton {
             MouseButton::Left => Some(0),
             MouseButton::Middle => Some(1),
             MouseButton::Right => Some(2),
-            _ => None,
+            MouseButton::WheelUp
+            | MouseButton::WheelDown
+            | MouseButton::WheelLeft
+            | MouseButton::WheelRight => None,
         }
     }
 
@@ -817,6 +823,7 @@ pub struct DetailedMouseEvent {
 
 /// Writes a value that may be negative: its magnitude, then `:1` if it is.
 fn write_signed(out: &mut String, value: i64) {
+    // Writing into a `String` can't fail, here and below.
     if value < 0 {
         let _ = write!(out, "{}:1", -value);
     } else {
@@ -844,6 +851,7 @@ pub fn encode_detailed(event: &DetailedMouseEvent) -> Vec<u8> {
         DetailedKind::Leave => 6,
     };
     let mut out = String::with_capacity(64);
+    // Writing into a `String` can't fail.
     let _ = write!(
         out,
         "\x1b[>{kind}:{};{};{};",

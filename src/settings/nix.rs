@@ -11,6 +11,7 @@ pub fn to_nix(value: &toml::Value) -> Result<String, String> {
 
 fn write_value(out: &mut String, value: &toml::Value, depth: usize) -> Result<(), String> {
     use std::fmt::Write;
+    // Writing into a `String` can't fail, so the `write!` results are ignored.
     match value {
         toml::Value::String(s) => write_string(out, s),
         toml::Value::Integer(i) => {
