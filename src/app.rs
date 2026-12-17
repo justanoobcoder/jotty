@@ -104,7 +104,10 @@ use crate::file_marks::{FileMark, FileMarks};
 use crate::font::{self, Fonts};
 use crate::hints::{self, Hints, Patterns};
 use crate::ime::{Content, ImeState, Surrounding};
-use crate::input::{self, Key, KeyAction, KeyModes, MouseAction, MouseButton, MouseEvent};
+use crate::input::{
+    self, DetailedKind, DetailedMouseEvent, Key, KeyAction, KeyModes, MouseAction, MouseButton,
+    MouseEvent,
+};
 use crate::instance::{self, Client, DecodeError, Received, Reply, Server};
 use crate::keybinds::{Action, Wheel};
 use crate::links::{self, Detector, Link};
@@ -125,7 +128,7 @@ use smithay_client_toolkit::seat::pointer::AxisScroll;
 use std::process::{Command, Stdio};
 use wayland_client::protocol::wl_keyboard::WlKeyboard;
 use wayland_client::protocol::wl_output::WlOutput;
-use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_pointer::{AxisRelativeDirection, AxisSource, WlPointer};
 use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm;
@@ -309,6 +312,29 @@ struct Accumulated {
     horizontal: f64,
     /// Touchpad pixels not yet given to the view, less than one.
     pixels: f64,
+}
+
+/// What reporting in the detailed encoding (`?5523`) keeps between events.
+#[derive(Default)]
+struct DetailedMouse {
+    serial: u32,
+    /// The compositor's time of the last pointer event.
+    time: u32,
+    /// Whether the program was told the pointer entered, and not yet that
+    /// it left.
+    inside: bool,
+    /// The cell and the pixel of the last event.
+    at: ((usize, usize), (i64, i64)),
+    /// The time, button, pixel and count of the last press.
+    last_press: Option<(u32, MouseButton, (i64, i64), u32)>,
+    /// The count of the last press of each button, for its release.
+    counts: [u32; 3],
+    /// Pixels scrolled and not yet reported, less than one.
+    pixels: (f64, f64),
+    /// A touchpad scroll gesture is under way.
+    scrolling: bool,
+    /// The source the compositor gave the gesture.
+    source: Option<u8>,
 }
 
 #[derive(Clone, Copy)]
@@ -585,6 +611,7 @@ struct TermWindow {
     /// Cell (or pixel, for `?1016`) of the last reported pointer event, to
     /// report motion once per cell (or pixel).
     mouse_cell: Option<(usize, usize)>,
+    detail: DetailedMouse,
     selection: Option<Selection>,
     selecting: bool,
     /// Scrollback search in progress.
@@ -1048,6 +1075,7 @@ impl TermWindow {
             scroll_accum: Accumulated::default(),
             held_buttons: Vec::new(),
             mouse_cell: None,
+            detail: DetailedMouse::default(),
             selection: None,
             selecting: false,
             search: None,
@@ -1439,7 +1467,22 @@ impl TermWindow {
     /// [`TermWindow::decoded`] gets it, the rest of the output and the pty
     /// wait: what comes after an image may depend on where it put the
     /// cursor. Other windows go on meanwhile.
-    fn feed(&mut self, mut bytes: &[u8]) -> bool {
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        let was_detailed = self.detailed_mouse();
+        let paused = self.feed_output(bytes);
+        // A program that turns the mode on starts from a clean state: the
+        // pointer is outside for it and no gesture is under way.
+        if !was_detailed && self.detailed_mouse() {
+            self.detail = DetailedMouse {
+                serial: self.detail.serial,
+                time: self.detail.time,
+                ..DetailedMouse::default()
+            };
+        }
+        paused
+    }
+
+    fn feed_output(&mut self, mut bytes: &[u8]) -> bool {
         loop {
             let Fed::Paused { consumed, decode } = self.term.feed_until_decode(bytes) else {
                 return false;
@@ -3398,8 +3441,199 @@ impl TermWindow {
         self.term.screen().modes.mouse != MouseMode::Off && !shared.modifiers.shift
     }
 
+    /// Whether pointer events use the detailed encoding: `?5523` is set
+    /// and the mode is one it applies to.
+    fn detailed_mouse(&self) -> bool {
+        let modes = self.term.screen().modes;
+        modes.detailed_mouse
+            && matches!(
+                modes.mouse,
+                MouseMode::Normal | MouseMode::ButtonMotion | MouseMode::AnyMotion
+            )
+    }
+
+    /// The pointer in pixels from the first cell, as `?1016` counts them
+    /// but negative where the pointer is above or left of it.
+    fn pointer_pixel(&self, (x, y): (f64, f64)) -> (i64, i64) {
+        let pad = f64::from(self.padding());
+        (
+            (x * self.scale - pad).floor() as i64,
+            (y * self.scale - pad - f64::from(self.scroll_px())).floor() as i64,
+        )
+    }
+
+    /// Sends a detailed event, after entering if the program wasn't told
+    /// yet. `pos` is where the pointer is, or `None` for where it was.
+    fn send_detailed(&mut self, shared: &Shared, kind: DetailedKind, pos: Option<(f64, f64)>) {
+        if !self.detail.inside && kind != DetailedKind::Leave {
+            self.detail.inside = true;
+            // The pointer entered before the press.
+            let pressed = match kind {
+                DetailedKind::Press { button, .. } => button,
+                _ => 0,
+            };
+            self.send_detail_event(shared, DetailedKind::Enter, pos, pressed);
+        }
+        self.send_detail_event(shared, kind, pos, 0);
+    }
+
+    /// Sends one detailed event, with the buttons held except `without`.
+    fn send_detail_event(
+        &mut self,
+        shared: &Shared,
+        kind: DetailedKind,
+        pos: Option<(f64, f64)>,
+        without: u8,
+    ) {
+        if let Some(pos) = pos {
+            self.detail.at = (self.cell_at(pos), self.pointer_pixel(pos));
+        }
+        let ((col, row), (x, y)) = self.detail.at;
+        self.detail.serial = self.detail.serial % 2_147_483_647 + 1;
+        let buttons = self
+            .held_buttons
+            .iter()
+            .filter(|button| button.number() != without)
+            .fold(0, |bits, button| bits | 1 << (button.number() - 1));
+        let event = DetailedMouseEvent {
+            kind,
+            serial: self.detail.serial,
+            col,
+            row,
+            x,
+            y,
+            buttons,
+            mods: shared.modifiers,
+            time_ms: self.detail.time,
+        };
+        self.send(&input::encode_detailed(&event));
+    }
+
+    /// Sends a button or motion event in the detailed encoding, if the
+    /// mode includes it.
+    fn report_detailed(&mut self, shared: &Shared, action: MouseAction, pos: (f64, f64)) {
+        let pixel = self.pointer_pixel(pos);
+        let kind = match action {
+            MouseAction::Press(button) => {
+                let radius = i64::from(self.renderer.cell().height / 2);
+                let time = self.detail.time;
+                // A press within the double click interval and a short
+                // distance of the last one goes on counting.
+                let count = match self.detail.last_press {
+                    Some((last, same, at, n))
+                        if same == button
+                            && time.wrapping_sub(last) <= DOUBLE_CLICK_MS
+                            && (pixel.0 - at.0).pow(2) + (pixel.1 - at.1).pow(2)
+                                <= radius.pow(2) =>
+                    {
+                        n.saturating_add(1)
+                    }
+                    _ => 1,
+                };
+                self.detail.last_press = Some((time, button, pixel, count));
+                self.detail.counts[usize::from(button.number() - 1)] = count;
+                DetailedKind::Press {
+                    button: button.number(),
+                    count,
+                }
+            }
+            MouseAction::Release(button) => DetailedKind::Release {
+                button: button.number(),
+                count: self.detail.counts[usize::from(button.number() - 1)],
+            },
+            MouseAction::Motion(held) => {
+                let wanted = match self.term.screen().modes.mouse {
+                    MouseMode::AnyMotion => true,
+                    MouseMode::ButtonMotion => held.is_some(),
+                    _ => false,
+                };
+                if !wanted || (self.detail.inside && self.detail.at.1 == pixel) {
+                    return;
+                }
+                DetailedKind::Motion
+            }
+        };
+        self.send_detailed(shared, kind, Some(pos));
+        // Leaving waited for the release of the last button.
+        if matches!(action, MouseAction::Release(_))
+            && self.held_buttons.is_empty()
+            && !self.pointer_inside
+        {
+            self.detail.inside = false;
+            self.send_detailed(shared, DetailedKind::Leave, None);
+        }
+    }
+
+    /// Sends a scroll in the detailed encoding: wheel clicks as they come,
+    /// touchpad movement in whole pixels.
+    fn report_detailed_scroll(
+        &mut self,
+        shared: &Shared,
+        vertical: &AxisScroll,
+        horizontal: &AxisScroll,
+        pos: (f64, f64),
+    ) {
+        let stop = vertical.stop || horizontal.stop;
+        if vertical.is_none() && horizontal.is_none() {
+            return;
+        }
+        let clicks = |axis: &AxisScroll| {
+            i64::from(if axis.value120 != 0 {
+                axis.value120
+            } else {
+                axis.discrete * 120
+            })
+        };
+        let (mut dx, mut dy) = (clicks(horizontal), clicks(vertical));
+        let (unit, phase) = if dx != 0 || dy != 0 {
+            self.detail.scrolling &= !stop;
+            (1, 0)
+        } else {
+            let pixels = &mut self.detail.pixels;
+            pixels.0 += horizontal.absolute * self.scale;
+            pixels.1 += vertical.absolute * self.scale;
+            (dx, dy) = (pixels.0.trunc() as i64, pixels.1.trunc() as i64);
+            *pixels = if stop {
+                (0.0, 0.0)
+            } else {
+                (pixels.0 - dx as f64, pixels.1 - dy as f64)
+            };
+            let phase = match (stop, self.detail.scrolling) {
+                (true, _) => 3,
+                (false, true) => 2,
+                (false, false) => 1,
+            };
+            self.detail.scrolling = !stop;
+            // Less than a pixel is reported with a later event.
+            if dx == 0 && dy == 0 && phase == 2 {
+                return;
+            }
+            (2, phase)
+        };
+        let inverted = [vertical, horizontal]
+            .iter()
+            .any(|axis| axis.relative_direction == Some(AxisRelativeDirection::Inverted));
+        let source = self.detail.source.unwrap_or(u8::from(unit == 1));
+        if stop {
+            self.detail.source = None;
+        }
+        let kind = DetailedKind::Scroll {
+            dx,
+            dy,
+            unit,
+            source,
+            phase,
+            flags: 2 * u8::from(inverted),
+        };
+        self.send_detailed(shared, kind, Some(pos));
+    }
+
     /// Sends a pointer event to the program, if its mode includes it.
     fn report_mouse(&mut self, shared: &mut Shared, action: MouseAction, pos: (f64, f64)) {
+        if self.detailed_mouse() {
+            self.report_detailed(shared, action, pos);
+            return;
+        }
         let modes = self.term.screen().modes;
         let (col, row) = if modes.mouse_encoding == MouseEncoding::SgrPixels {
             self.pixel_at(pos)
@@ -3507,6 +3741,10 @@ impl TermWindow {
         horizontal: &AxisScroll,
         pos: (f64, f64),
     ) {
+        if self.detailed_mouse() {
+            self.report_detailed_scroll(shared, vertical, horizontal, pos);
+            return;
+        }
         for (axis, direction, back, forward) in [
             (
                 vertical,
@@ -5331,6 +5569,17 @@ impl PointerHandler for App {
 impl TermWindow {
     fn pointer_event(&mut self, shared: &mut Shared, conn: &Connection, event: &PointerEvent) {
         self.pointer_pos = event.position;
+        match &event.kind {
+            PointerEventKind::Motion { time }
+            | PointerEventKind::Press { time, .. }
+            | PointerEventKind::Release { time, .. } => self.detail.time = *time,
+            // The event that only names the source has no time.
+            PointerEventKind::Axis { time, .. } if *time != 0 => self.detail.time = *time,
+            _ => {}
+        }
+        if !self.detailed_mouse() {
+            self.detail.inside = false;
+        }
         // Any pointer event shows a pointer that typing hid. Entering sets
         // the shape below, and leaving hands the pointer to another surface.
         if std::mem::take(&mut self.pointer_hidden)
@@ -5369,6 +5618,20 @@ impl TermWindow {
             }
             PointerEventKind::Leave { .. } => {
                 self.pointer_inside = false;
+                // Leaving with a button held means the compositor took the
+                // grab, so the release won't come: report it now.
+                if self.detail.inside {
+                    while let Some(button) = self.held_buttons.pop() {
+                        let count = self.detail.counts[usize::from(button.number() - 1)];
+                        let release = DetailedKind::Release {
+                            button: button.number(),
+                            count,
+                        };
+                        self.send_detailed(shared, release, None);
+                    }
+                    self.detail.inside = false;
+                    self.send_detailed(shared, DetailedKind::Leave, None);
+                }
                 self.update_hovered_link(shared);
             }
             PointerEventKind::Motion { .. } if self.mark_sweep.is_some() => {
@@ -5434,8 +5697,20 @@ impl TermWindow {
             PointerEventKind::Axis {
                 vertical,
                 horizontal,
+                source,
                 ..
-            } => self.wheel(shared, vertical, horizontal, event.position),
+            } => {
+                if let Some(source) = source {
+                    self.detail.source = Some(match source {
+                        AxisSource::Wheel => 1,
+                        AxisSource::Finger => 2,
+                        AxisSource::Continuous => 3,
+                        AxisSource::WheelTilt => 4,
+                        _ => 0,
+                    });
+                }
+                self.wheel(shared, vertical, horizontal, event.position);
+            }
             PointerEventKind::Press {
                 button: BTN_LEFT,
                 serial,

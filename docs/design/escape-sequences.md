@@ -40,6 +40,18 @@ the clock, so it shows at once.
 something (`Layers::blinking_text`), and the blink timer runs only while
 the cursor or such text blinks.
 
+**Detailed mouse events.** `CSI ? 5523 h` turns on kitty's detailed mouse
+reporting, which `CSI ? 5523 $ p` (DECRQM) reports whether or not mouse
+tracking is on. It changes how the events of tracking modes 1000, 1002 and
+1003 are encoded, and does nothing with 9 or 1001. The encodings 1005,
+1006, 1015 and 1016 keep their values but aren't used while it is on.
+Events carry a serial, the cell and pixel position (negative outside the
+first cell), the held buttons, modifiers, the time of the compositor's
+event, click counts, and scrolling in wheel fractions or pixels with a
+gesture phase. The scroll multiplier and momentum flag are never sent.
+kitty's specification is still under review, so details may change. A full
+reset turns it off; jotty has no save and restore of modes.
+
 **Grapheme clusters.** `CSI ? 2027 h` turns on grapheme cluster mode,
 which `CSI ? 2027 $ p` (DECRQM) reports. A grapheme cluster then takes the
 cells of its first character, two once another character that takes up

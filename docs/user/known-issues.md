@@ -72,6 +72,8 @@ nothing surprises you.
   tracking, every pixel moved is reported.
   Positions past column or row 223 in the legacy encoding, or 2015 in the
   UTF-8 one, can't be reported, so those events are dropped.
+  kitty's detailed mouse mode (`?5523`) is also supported, with the same
+  tracking modes; its specification is still under review in kitty.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
   querying jotty (DECRQSS). That query doesn't survive relays such as
