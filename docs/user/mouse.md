@@ -14,7 +14,8 @@ Shift+click works across a long stretch of history without dragging. A
 plain click or Escape cancels the first mark.
 
 A touchpad scrolls the history smoothly, by pixels rather than whole lines;
-a mouse wheel moves three lines per notch.
+a mouse wheel moves three lines per notch, which also glides smoothly. Turn
+that off with `terminal.smooth_scroll = false` to jump whole lines.
 
 The selection stays put while output arrives, and follows its text as it
 scrolls into the history.
