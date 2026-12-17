@@ -1467,7 +1467,22 @@ impl TermWindow {
     /// [`TermWindow::decoded`] gets it, the rest of the output and the pty
     /// wait: what comes after an image may depend on where it put the
     /// cursor. Other windows go on meanwhile.
-    fn feed(&mut self, mut bytes: &[u8]) -> bool {
+    fn feed(&mut self, bytes: &[u8]) -> bool {
+        let was_detailed = self.detailed_mouse();
+        let paused = self.feed_output(bytes);
+        // A program that turns the mode on starts from a clean state: the
+        // pointer is outside for it and no gesture is under way.
+        if !was_detailed && self.detailed_mouse() {
+            self.detail = DetailedMouse {
+                serial: self.detail.serial,
+                time: self.detail.time,
+                ..DetailedMouse::default()
+            };
+        }
+        paused
+    }
+
+    fn feed_output(&mut self, mut bytes: &[u8]) -> bool {
         loop {
             let Fed::Paused { consumed, decode } = self.term.feed_until_decode(bytes) else {
                 return false;
@@ -3452,8 +3467,24 @@ impl TermWindow {
     fn send_detailed(&mut self, shared: &Shared, kind: DetailedKind, pos: Option<(f64, f64)>) {
         if !self.detail.inside && kind != DetailedKind::Leave {
             self.detail.inside = true;
-            self.send_detailed(shared, DetailedKind::Enter, pos);
+            // The pointer entered before the press.
+            let pressed = match kind {
+                DetailedKind::Press { button, .. } => button,
+                _ => 0,
+            };
+            self.send_detail_event(shared, DetailedKind::Enter, pos, pressed);
         }
+        self.send_detail_event(shared, kind, pos, 0);
+    }
+
+    /// Sends one detailed event, with the buttons held except `without`.
+    fn send_detail_event(
+        &mut self,
+        shared: &Shared,
+        kind: DetailedKind,
+        pos: Option<(f64, f64)>,
+        without: u8,
+    ) {
         if let Some(pos) = pos {
             self.detail.at = (self.cell_at(pos), self.pointer_pixel(pos));
         }
@@ -3462,6 +3493,7 @@ impl TermWindow {
         let buttons = self
             .held_buttons
             .iter()
+            .filter(|button| button.number() != without)
             .fold(0, |bits, button| bits | 1 << (button.number() - 1));
         let event = DetailedMouseEvent {
             kind,
@@ -3554,6 +3586,7 @@ impl TermWindow {
         };
         let (mut dx, mut dy) = (clicks(horizontal), clicks(vertical));
         let (unit, phase) = if dx != 0 || dy != 0 {
+            self.detail.scrolling &= !stop;
             (1, 0)
         } else {
             let pixels = &mut self.detail.pixels;
@@ -5585,8 +5618,17 @@ impl TermWindow {
             }
             PointerEventKind::Leave { .. } => {
                 self.pointer_inside = false;
-                // While a button is held, leaving waits for its release.
-                if self.detail.inside && self.held_buttons.is_empty() {
+                // Leaving with a button held means the compositor took the
+                // grab, so the release won't come: report it now.
+                if self.detail.inside {
+                    while let Some(button) = self.held_buttons.pop() {
+                        let count = self.detail.counts[usize::from(button.number() - 1)];
+                        let release = DetailedKind::Release {
+                            button: button.number(),
+                            count,
+                        };
+                        self.send_detailed(shared, release, None);
+                    }
                     self.detail.inside = false;
                     self.send_detailed(shared, DetailedKind::Leave, None);
                 }
