@@ -2750,18 +2750,26 @@ impl TermWindow {
         scroll_region::drawn_cell(screen.scroll_regions(), at, pixel, size)
     }
 
+    /// A surface-local position in buffer pixels from the first cell,
+    /// negative above or left of it, and counting the pixel scroll.
+    fn text_offset(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        let pad = f64::from(self.padding());
+        (
+            x * self.scale - pad,
+            y * self.scale - pad - f64::from(self.scroll_px()),
+        )
+    }
+
     /// The pixel of the text area under a surface-local position, as (x,
     /// y) in buffer pixels, the unit of the cell size reports (`CSI 16 t`).
-    fn pixel_at(&self, (x, y): (f64, f64)) -> (usize, usize) {
-        let pad = f64::from(self.padding());
+    fn pixel_at(&self, pos: (f64, f64)) -> (usize, usize) {
+        let (x, y) = self.text_offset(pos);
         let cell = self.renderer.cell();
         let screen = self.term.screen();
         let width = (screen.cols() * cell.width as usize).max(1);
         let height = (screen.rows() * cell.height as usize).max(1);
-        let px = (x * self.scale - pad).floor().max(0.0) as usize;
-        let py = (y * self.scale - pad - f64::from(self.scroll_px()))
-            .floor()
-            .max(0.0) as usize;
+        let px = x.floor().max(0.0) as usize;
+        let py = y.floor().max(0.0) as usize;
         (px.min(width - 1), py.min(height - 1))
     }
 
@@ -3490,12 +3498,9 @@ impl TermWindow {
 
     /// The pointer in pixels from the first cell, as `?1016` counts them
     /// but negative where the pointer is above or left of it.
-    fn pointer_pixel(&self, (x, y): (f64, f64)) -> (i64, i64) {
-        let pad = f64::from(self.padding());
-        (
-            (x * self.scale - pad).floor() as i64,
-            (y * self.scale - pad - f64::from(self.scroll_px())).floor() as i64,
-        )
+    fn pointer_pixel(&self, pos: (f64, f64)) -> (i64, i64) {
+        let (x, y) = self.text_offset(pos);
+        (x.floor() as i64, y.floor() as i64)
     }
 
     /// Sends a detailed event, after entering if the program wasn't told
@@ -3530,7 +3535,8 @@ impl TermWindow {
             .held_buttons
             .iter()
             .filter(|button| button.number() != without)
-            .fold(0, |bits, button| bits | 1 << (button.number() - 1));
+            .filter_map(|button| button.index())
+            .fold(0, |bits, index| bits | 1 << index);
         let event = DetailedMouseEvent {
             kind,
             serial: self.detail.serial,
