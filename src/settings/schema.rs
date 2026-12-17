@@ -280,6 +280,12 @@ const STATIC: &[(&str, &str, Kind, &str)] = {
         ),
         (
             "terminal",
+            "smooth_scroll",
+            Bool,
+            "Scroll the history smoothly for each mouse wheel notch.",
+        ),
+        (
+            "terminal",
             "bold_is_bright",
             Bool,
             "Draw bold text in the bright variant of the first eight colors.",

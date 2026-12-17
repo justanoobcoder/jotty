@@ -15,6 +15,7 @@ cursor_blink = true
 | `shell` | `$SHELL` | Program to run. `jotty -e command` runs another one. |
 | `term` | `"auto"` | Value of `$TERM`; see [`TERM` and terminfo](#term-and-terminfo). |
 | `scrollback` | `10000` | Lines of history. `0` keeps none. |
+| `smooth_scroll` | `true` | Scroll the history smoothly for each mouse wheel notch, instead of three lines at once. |
 | `bold_is_bright` | `true` | Draw bold text in the first eight colors with their bright variants. |
 | `cursor_shape` | `"block"` | `"block"`, `"beam"` or `"underline"`. |
 | `cursor_blink` | `false` | Blink the cursor while the window is focused. |

@@ -322,6 +322,8 @@ pub struct TerminalConfig {
     pub term: String,
     /// Number of lines kept in the scrollback history.
     pub scrollback: usize,
+    /// Animate a mouse wheel notch by pixels instead of jumping whole rows.
+    pub smooth_scroll: bool,
     /// Render bold text with the bright variant of the first eight colors.
     pub bold_is_bright: bool,
     /// The cursor's shape and blinking, unless a program sets them.
@@ -359,6 +361,7 @@ impl Default for TerminalConfig {
             shell: None,
             term: "auto".into(),
             scrollback: 10_000,
+            smooth_scroll: true,
             bold_is_bright: true,
             cursor_shape: CursorShape::Block,
             cursor_blink: false,
