@@ -61,7 +61,8 @@ again).
   Scrolling moves whole rows of cells in the grid and the offset is left for
   the renderer to draw, with `Screen::scroll_regions()` and
   `Screen::scroll_region_edge()`. Operations that move rows under a region
-  discard what it kept, and changes of the screen size, the screen in use and
+  discard what it kept (a region at the top that uses the scrollback instead
+  advances by the rows that went into the history), and changes of the screen size, the screen in use and
   the cell size remove all regions. With no region defined the hooks in
   scrolling and editing cost one check.
 

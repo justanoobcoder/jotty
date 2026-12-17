@@ -83,6 +83,13 @@ nothing surprises you.
   scrolling the screen, rows taken back from the scrollback by a region
   lose their images, and an image only moves with a region from its
   first scroll after it was placed.
+- Smooth scrolling regions are removed, without telling the program, when
+  the window is resized or the font size or the scale changes.
+- While the view is scrolled back, smooth scrolling regions are shown
+  without their smooth offset (cells and images), until the view returns to
+  the bottom.
+- In a smooth scrolling region that uses the scrollback, the vi mode cursor
+  and the search position may end up off by the rows the region moved.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
   querying jotty (DECRQSS). That query doesn't survive relays such as
@@ -375,9 +382,10 @@ nothing surprises you.
   out from the translucent window.
 - Every frame rebuilds the whole screen's quads. The CPU renderer then
   repaints and damages only the rows that changed, so typing is cheap, but
-  output that scrolls the whole screen repaints all of it; on a large
-  high-DPI window, constant fast scrolling costs more CPU than the GPU
-  renderer.
+  output that scrolls the whole screen repaints all of it, and so does
+  smooth scrolling of the history (touchpad, mouse wheel glide), which
+  moves every row at each step; on a large high-DPI window, constant fast
+  scrolling costs more CPU than the GPU renderer.
 - The GPU renderer needs OpenGL ES 3.0 through EGL. Without it, jotty falls
   back to the CPU renderer.
 - A glyph atlas that fills up doubles (up to 4096×4096, or the GPU

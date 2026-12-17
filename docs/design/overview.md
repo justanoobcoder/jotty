@@ -64,6 +64,7 @@ quads once per frame, drawn with OpenGL ES or on the CPU.
 | `renderer/label.rs` | A line of text drawn outside the grid: the icon that follows a dragged file | no |
 | `renderer/gl.rs` | EGL context, shaders, atlas texture, draw and swap | yes |
 | `renderer/software.rs` | CPU drawing of the batch into `wl_shm` buffers | `wl_shm` only; drawing is unit-tested |
+| `glide.rs` | The smooth scroll of a mouse wheel notch: the pixels to move at each frame, with ease-out, and extending a running glide | no |
 | `app.rs` | Wayland objects and handlers, the windows, the event loop, gluing everything | yes |
 
 Everything except `renderer/gl.rs` and `app.rs` is unit-tested without a

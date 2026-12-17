@@ -74,6 +74,17 @@ wheel once per notch (buttons 64–67), and a release always follows a
 reported press. Otherwise the pointer selects text and scrolls the
 history.
 
+The wheel scrolls the history three rows per notch. By default
+(`terminal.smooth_scroll`) a notch instead starts a glide (`glide.rs`): the
+view moves by that many rows in pixels over 120 ms, easing out, stepped from
+the frame callback. A notch during a glide adds to its target and times the
+rest again. The glide is cancelled when something else moves the view, when
+the alternate screen is in use or hints are shown, and when typing scrolls
+to the bottom. With `smooth_scroll = false`, and while hints are shown, a
+notch jumps by rows. A touchpad scrolls by pixels on the normal screen,
+except while hints are shown (their labels sit on whole rows), and on the
+alternate screen it sends arrow keys as the wheel does.
+
 With kitty's detailed mouse mode (DECSET 5523) on and tracking at 1000,
 1002 or 1003, `app.rs` builds a `DetailedMouseEvent` instead and
 `encode_detailed` writes it as `CSI > type:serial;x;y;px;py;buttons;mods;

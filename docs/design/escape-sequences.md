@@ -102,12 +102,16 @@ defines up to four rectangular regions (`a=d`), scrolls them by pixels
 (`a=s`, by `d` or to the position `P`), removes them (`a=r`) and queries them
 (`a=q`). The cells of a region move by whole rows (columns, with `o=h`) and
 the rest of a row is the region's pixel offset, which the renderer draws.
-Rows that move out are kept, up to the capacity `k` on each side, and come
+Rows that move out are kept, up to the capacity `k` on each side (and no
+more than the region has lines), and come
 back when they move in again; a full-width region at the top of the main
 screen puts its rows into the scrollback instead, unless it is defined with
 `p=1`, and takes back only those. The kept rows are discarded, and the region
 drawn unshifted, when the rows of the screen move under it (line feeds at the
-bottom, SU, SD, IL, DL), when the screen is erased (ED 2, 3, 22 or DECALN)
+bottom, SU, SD, IL, DL), except for a region at the top that uses the
+scrollback: when rows go into the history it advances as if it had scrolled
+by that many rows, and only the rows after it are dropped. They are also
+discarded when the screen is erased (ED 2, 3, 22 or DECALN)
 and, for horizontal regions, by ICH, DCH and insert mode. All regions are
 removed by RIS and DECSTR, by switching between the main and alternate
 screens, by a resize and by a font size change. Commands that are malformed
