@@ -734,7 +734,14 @@ impl Screen {
             (false, true) => region.pulled,
             (false, false) => region.before.len(),
         };
-        let reach = (len + source) as u64;
+        // The lines that move out go to the other side, which keeps the
+        // last ones up to its capacity (a scrollback takes all of its).
+        let receiving = if up && region.scrollback {
+            0
+        } else {
+            region.capacity
+        };
+        let reach = (len + source + receiving) as u64;
         let mut remaining = n.unsigned_abs().min(reach) as usize;
         self.remove_crossing_wide_chars(region.rect);
         while remaining > 0 {
@@ -748,7 +755,8 @@ impl Screen {
         }
         if n.unsigned_abs() > reach {
             // Everything that was kept passed through, and blank lines
-            // after it: nothing is left on either side.
+            // after it, more than the other side keeps: nothing is left on
+            // either side.
             region.before.clear();
             region.after.clear();
         }
@@ -756,7 +764,10 @@ impl Screen {
             region.pulled = region.pulled.min(self.primary.history.len());
         } else {
             let window = self.region_window(region);
-            self.graphics_mut().scroll_region(region.id, &window, n);
+            // Whatever moves further is gone from the window as well.
+            let far = (len + 2 * region.capacity + 1) as i64;
+            self.graphics_mut()
+                .scroll_region(region.id, &window, n.clamp(-far, far));
         }
         self.scroll_region_moves += 1;
         self.last_printed = None;

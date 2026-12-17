@@ -4271,3 +4271,15 @@ fn positions_and_lines_saturate() {
     }
     assert!(region_state(&mut t, 1).contains("P=2147483647"));
 }
+
+#[test]
+fn scrolling_a_little_past_what_was_kept_keeps_the_last_lines_that_moved_out() {
+    let mut t = lettered(5, 5);
+    osc2254(&mut t, "a=d:i=1:y=2:h=3:k=2");
+    // Three rows and one more: B, C and D move out and then a blank one.
+    osc2254(&mut t, "a=s:i=1:d=80");
+    assert_eq!(lines(&t), ["A", "", "", "", "E"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=80:r=0:b=2:f=0");
+    osc2254(&mut t, "a=s:i=1:d=-40");
+    assert_eq!(lines(&t), ["A", "D", "", "", "E"]);
+}

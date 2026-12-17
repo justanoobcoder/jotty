@@ -80,7 +80,8 @@ nothing surprises you.
   instead of moving along. Images that reach out of a region's rectangle
   when it is removed or drops its kept rows are deleted rather than cut,
   images of a region that uses the scrollback follow the rows as when
-  scrolling the screen, and an image only moves with a region from its
+  scrolling the screen, rows taken back from the scrollback by a region
+  lose their images, and an image only moves with a region from its
   first scroll after it was placed.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
