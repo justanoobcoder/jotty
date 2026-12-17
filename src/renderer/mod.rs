@@ -986,14 +986,16 @@ impl RegionDraw<'_> {
 }
 
 /// The scroll regions of the frame. While the view is scrolled back, or by
-/// pixels, they are drawn where they are, and images aren't cut to them.
+/// pixels, the cells aren't moved, as the rows of the view aren't the
+/// region's; the rectangle moves with the lines it covers, and images that
+/// belong to a region are still cut to it.
 fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
     let screen = frame.screen;
-    if screen.scroll_regions().is_empty() || screen.display_offset() > 0 || frame.scroll_px > 0 {
-        return Vec::new();
-    }
     let (cw, ch) = (m.width as f32, m.height as f32);
-    let (ox, oy) = (frame.origin.0 as f32, frame.origin.1 as f32);
+    let scrolled = screen.display_offset() > 0 || frame.scroll_px > 0;
+    // How far down the view has moved the lines the regions cover.
+    let down = screen.display_offset() as f32 * ch + frame.scroll_px as f32;
+    let (ox, oy) = (frame.origin.0 as f32, frame.origin.1 as f32 + down);
     screen
         .scroll_regions()
         .iter()
@@ -1011,13 +1013,17 @@ fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
                     left + rect.cols as f32 * cw,
                     top + rect.rows as f32 * ch,
                 ],
-                d: if horizontal {
-                    (offset, 0.0)
-                } else {
-                    (0.0, offset)
+                d: match (scrolled, horizontal) {
+                    (true, _) => (0.0, 0.0),
+                    (false, true) => (offset, 0.0),
+                    (false, false) => (0.0, offset),
                 },
                 horizontal,
-                edge: screen.scroll_region_edge(region),
+                edge: if scrolled {
+                    None
+                } else {
+                    screen.scroll_region_edge(region)
+                },
             }
         })
         .collect()
@@ -2521,6 +2527,29 @@ mod tests {
         assert_eq!(image, (0.0, 55.0, 10.0, 80.0));
         let uv_bottom = batch.vertices[batch.images[0].0 * VERTEX_FLOATS..][4 * VERTEX_FLOATS + 3];
         assert!((uv_bottom - 25.0 / 40.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn images_of_a_region_stay_in_its_rectangle_while_the_view_is_scrolled() {
+        let mut term = Terminal::new(4, 6, 10);
+        term.feed(b"\x1b[?25l\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[2;1H");
+        term.feed(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=2;AAAA\x1b\\\x1b[1;1H");
+        // Rows 2 to 3 move up a line, so one row sticks out of the
+        // rectangle, which covers rows 2 to 4.
+        term.feed(b"\x1b]2254;a=d:i=1:x=1:w=2:y=2:h=3\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        let image = |term: &Terminal| {
+            let batch = build_batch(
+                &frame(term.screen()),
+                &theme(),
+                METRICS,
+                &mut FakeGlyphs::default(),
+            );
+            bounds(&batch, 3.0)
+        };
+        assert_eq!(image(&term), [(0.0, 20.0, 10.0, 55.0)]);
+        // The view moves down a row with the rectangle, now rows 3 to 5.
+        term.screen_mut().scroll_display(1);
+        assert_eq!(image(&term), [(0.0, 40.0, 10.0, 60.0)]);
     }
 
     #[test]
