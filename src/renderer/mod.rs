@@ -620,22 +620,18 @@ impl Batch {
     /// The part of a glyph drawn as by [`Batch::glyph`] that lies between
     /// `columns`, in pixels.
     fn glyph_part(&mut self, x: f32, y: f32, glyph: &GlyphInfo, color: Rgb, columns: Range<f32>) {
-        let (w, h) = (glyph.width as f32, glyph.height as f32);
-        let x0 = x + glyph.left as f32;
-        let (from, to) = (x0.max(columns.start), (x0 + w).min(columns.end));
-        if from >= to {
+        let rect = [
+            x + glyph.left as f32,
+            y + glyph.top as f32,
+            glyph.width as f32,
+            glyph.height as f32,
+        ];
+        let clip = [columns.start, f32::NEG_INFINITY, columns.end, f32::INFINITY];
+        let Some((rect, uv)) = cut_rect(rect, glyph.uv, clip, (0.0, 0.0)) else {
             return;
-        }
-        let [u0, v0, u1, v1] = glyph.uv;
-        let u = |px: f32| u0 + (px - x0) / w * (u1 - u0);
+        };
         let mode = if glyph.color { 2.0 } else { 1.0 };
-        self.quad(
-            [from, y + glyph.top as f32, to - from, h],
-            [u(from), v0, u(to), v1],
-            color,
-            1.0,
-            mode,
-        );
+        self.quad(rect, uv, color, 1.0, mode);
     }
 
     /// Part of an image: `uv` normalized within it, drawn into `rect`.
@@ -667,8 +663,10 @@ struct ImageQuad {
     uid: u64,
     rect: [f32; 4],
     uv: [f32; 4],
-    /// Already placed in a scroll region, where its cells aren't moved.
-    fixed: bool,
+    /// Part of a placement, not of a placeholder cell. A placement is
+    /// already moved and cut to its scroll region, so the region doesn't
+    /// move it again.
+    is_placement: bool,
 }
 
 impl ImageQuad {
@@ -680,20 +678,36 @@ impl ImageQuad {
         size: (u32, u32),
         clip: [f32; 4],
     ) -> Option<([f32; 4], [f32; 4])> {
-        let [x, y, w, h] = rect;
-        let x0 = x.max(clip[0]);
-        let y0 = y.max(clip[1]);
-        let x1 = (x + w).min(clip[0] + clip[2]);
-        let y1 = (y + h).min(clip[1] + clip[3]);
-        if x1 <= x0 || y1 <= y0 || w <= 0.0 || h <= 0.0 {
-            return None;
-        }
         let [sx, sy, sw, sh] = source;
         let (iw, ih) = (size.0 as f32, size.1 as f32);
-        let u = |px: f32| (sx + (px - x) / w * sw) / iw;
-        let v = |py: f32| (sy + (py - y) / h * sh) / ih;
-        Some(([x0, y0, x1 - x0, y1 - y0], [u(x0), v(y0), u(x1), v(y1)]))
+        let uv = [sx / iw, sy / ih, (sx + sw) / iw, (sy + sh) / ih];
+        let clip = [clip[0], clip[1], clip[0] + clip[2], clip[1] + clip[3]];
+        cut_rect(rect, uv, clip, (0.0, 0.0))
     }
+}
+
+/// Moves `rect`, `[x, y, w, h]`, by `d` and cuts it to `clip`, `[left, top,
+/// right, bottom]`, with the texture coordinates `uv`, `[u0, v0, u1, v1]`,
+/// cut to match. `None` when nothing is left.
+fn cut_rect(
+    [x, y, w, h]: [f32; 4],
+    [u0, v0, u1, v1]: [f32; 4],
+    clip: [f32; 4],
+    (dx, dy): (f32, f32),
+) -> Option<([f32; 4], [f32; 4])> {
+    let (x, y) = (x + dx, y + dy);
+    let (cut_x0, cut_x1) = (x.max(clip[0]), (x + w).min(clip[2]));
+    let (cut_y0, cut_y1) = (y.max(clip[1]), (y + h).min(clip[3]));
+    // Also covers an empty `rect`, which would divide by zero below.
+    if cut_x0 >= cut_x1 || cut_y0 >= cut_y1 {
+        return None;
+    }
+    let u = |px: f32| u0 + (px - x) / w * (u1 - u0);
+    let v = |py: f32| v0 + (py - y) / h * (v1 - v0);
+    Some((
+        [cut_x0, cut_y0, cut_x1 - cut_x0, cut_y1 - cut_y0],
+        [u(cut_x0), v(cut_y0), u(cut_x1), v(cut_y1)],
+    ))
 }
 
 impl ImageQuad {
@@ -705,28 +719,20 @@ impl ImageQuad {
 
     /// Moves the quad by `d` pixels and cuts it to `clip`, `[left, top,
     /// right, bottom]`. Returns whether anything is left.
-    fn shift_clip(&mut self, clip: [f32; 4], (dx, dy): (f32, f32)) -> bool {
-        let [x, y, w, h] = self.rect;
-        let [u0, v0, u1, v1] = self.uv;
-        let (x, y) = (x + dx, y + dy);
-        let (cut_x0, cut_x1) = (x.max(clip[0]), (x + w).min(clip[2]));
-        let (cut_y0, cut_y1) = (y.max(clip[1]), (y + h).min(clip[3]));
-        if cut_x0 >= cut_x1 || cut_y0 >= cut_y1 {
+    fn shift_clip(&mut self, clip: [f32; 4], d: (f32, f32)) -> bool {
+        let Some((rect, uv)) = cut_rect(self.rect, self.uv, clip, d) else {
             return false;
-        }
-        let u = |px: f32| u0 + (px - x) / w * (u1 - u0);
-        let v = |py: f32| v0 + (py - y) / h * (v1 - v0);
-        self.rect = [cut_x0, cut_y0, cut_x1 - cut_x0, cut_y1 - cut_y0];
-        self.uv = [u(cut_x0), v(cut_y0), u(cut_x1), v(cut_y1)];
+        };
+        (self.rect, self.uv) = (rect, uv);
         true
     }
 
     /// Moves a quad that is in the rectangle `clip` by `d` and cuts it to
-    /// the rectangle; those outside it, and the fixed ones, stay as they
+    /// the rectangle; those outside it, and placements, stay as they
     /// are. Returns whether anything is left.
     fn shift_into(&mut self, clip: [f32; 4], d: (f32, f32)) -> bool {
         let [x, y, w, h] = self.rect;
-        self.fixed || !in_rect([x, y, x + w, y + h], clip) || self.shift_clip(clip, d)
+        self.is_placement || !in_rect([x, y, x + w, y + h], clip) || self.shift_clip(clip, d)
     }
 }
 
@@ -777,7 +783,7 @@ fn placement_quads(
                 uid: image.uid,
                 rect,
                 uv,
-                fixed: true,
+                is_placement: true,
             });
         }
     }
@@ -826,7 +832,7 @@ fn placeholder_quad(
         uid: image.uid,
         rect,
         uv,
-        fixed: false,
+        is_placement: false,
     })
 }
 
