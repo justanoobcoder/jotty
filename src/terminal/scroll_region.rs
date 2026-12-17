@@ -23,7 +23,7 @@ use super::graphics::RegionWindow;
 use super::grid::{Cell, Flags};
 
 /// How many regions can be defined at a time.
-pub const MAX_REGIONS: usize = 4;
+const MAX_REGIONS: usize = 4;
 /// The range of positions (`P`).
 const MAX_POSITION: i64 = 2_147_483_647;
 /// Scrolling by more pixels than this is the same as scrolling by this.
@@ -39,6 +39,14 @@ pub struct Rect {
 }
 
 impl Rect {
+    fn contains_row(&self, row: usize) -> bool {
+        (self.row..self.row + self.rows).contains(&row)
+    }
+
+    fn contains(&self, col: usize, row: usize) -> bool {
+        (self.col..self.col + self.cols).contains(&col) && self.contains_row(row)
+    }
+
     fn intersects(&self, other: &Rect) -> bool {
         self.col < other.col + other.cols
             && other.col < self.col + self.cols
@@ -112,6 +120,15 @@ impl ScrollRegion {
     /// The cells of the lines kept on both sides, to change.
     pub(super) fn kept_cells_mut(&mut self) -> impl Iterator<Item = &mut Cell> {
         self.before.iter_mut().chain(&mut self.after).flatten()
+    }
+
+    /// Keeps `leaving`, lines that left at the end, in front of those kept
+    /// after the region, up to the capacity.
+    fn keep_after(&mut self, leaving: Vec<Vec<Cell>>) {
+        for line in leaving.into_iter().rev() {
+            self.after.push_front(line);
+        }
+        self.after.truncate(self.capacity);
     }
 
     /// How many lines the region has: rows, or columns when horizontal.
@@ -375,11 +392,7 @@ pub fn drawn_cell(
     size: (f64, f64),
 ) -> (usize, usize) {
     let (col, row) = cell;
-    let Some(region) = regions.iter().find(|r| {
-        let rect = r.rect;
-        (rect.col..rect.col + rect.cols).contains(&col)
-            && (rect.row..rect.row + rect.rows).contains(&row)
-    }) else {
+    let Some(region) = regions.iter().find(|r| r.rect.contains(col, row)) else {
         return cell;
     };
     let rect = region.rect;
@@ -638,6 +651,7 @@ impl Screen {
         rows: RangeInclusive<usize>,
         into_history: Option<usize>,
     ) {
+        let unit = self.scroll_unit(Orientation::Vertical);
         for index in (0..self.scroll_regions.len()).rev() {
             let region = &mut self.scroll_regions[index];
             let (first, last) = (region.rect.row, region.rect.row + region.rect.rows - 1);
@@ -647,7 +661,6 @@ impl Screen {
             match into_history {
                 Some(n) if region.scrollback && last <= *rows.end() => {
                     // As if the region had scrolled by `n` rows.
-                    let unit = i64::from(self.cell_size.1.max(1));
                     region.pulled = (region.pulled + n).min(self.primary.max_history);
                     region.after.clear();
                     region.position =
@@ -666,9 +679,7 @@ impl Screen {
     pub(super) fn scroll_regions_edited(&mut self, row: usize) {
         for index in (0..self.scroll_regions.len()).rev() {
             let region = &self.scroll_regions[index];
-            if region.horizontal()
-                && (region.rect.row..region.rect.row + region.rect.rows).contains(&row)
-            {
+            if region.horizontal() && region.rect.contains_row(row) {
                 self.discard_scroll_region(index);
             }
         }
@@ -678,13 +689,23 @@ impl Screen {
 
     /// Line `i` of `region`.
     fn read_line(&self, region: &ScrollRegion, i: usize) -> Vec<Cell> {
+        let mut line = Vec::with_capacity(region.line_width());
+        self.read_line_into(region, i, &mut line);
+        line
+    }
+
+    /// Replaces the contents of `line` with line `i` of `region`.
+    fn read_line_into(&self, region: &ScrollRegion, i: usize, line: &mut Vec<Cell>) {
         let r = region.rect;
         let rows = &self.grid().rows;
+        line.clear();
         match region.orientation {
-            Orientation::Vertical => rows[r.row + i].cells()[r.col..r.col + r.cols].to_vec(),
-            Orientation::Horizontal => (r.row..r.row + r.rows)
-                .map(|row| rows[row].cells()[r.col + i])
-                .collect(),
+            Orientation::Vertical => {
+                line.extend_from_slice(&rows[r.row + i].cells()[r.col..r.col + r.cols]);
+            }
+            Orientation::Horizontal => {
+                line.extend((r.row..r.row + r.rows).map(|row| rows[row].cells()[r.col + i]));
+            }
         }
     }
 
@@ -792,13 +813,14 @@ impl Screen {
         let blank = vec![Cell::blank(&self.cursor.template); region.line_width()];
         if up {
             let leaving: Vec<_> = (0..m).map(|i| self.read_line(region, i)).collect();
+            let mut line = Vec::with_capacity(blank.len());
             for i in 0..len - m {
-                let line = self.read_line(region, i + m);
+                self.read_line_into(region, i + m, &mut line);
                 self.write_line(region, i, &line);
             }
             for i in 0..m {
-                let line = region.after.pop_front().unwrap_or_else(|| blank.clone());
-                self.write_line(region, len - m + i, &line);
+                let line = region.after.pop_front();
+                self.write_line(region, len - m + i, line.as_ref().unwrap_or(&blank));
             }
             region.before.extend(leaving);
             while region.before.len() > region.capacity {
@@ -806,18 +828,16 @@ impl Screen {
             }
         } else {
             let leaving: Vec<_> = (len - m..len).map(|i| self.read_line(region, i)).collect();
+            let mut line = Vec::with_capacity(blank.len());
             for i in (m..len).rev() {
-                let line = self.read_line(region, i - m);
+                self.read_line_into(region, i - m, &mut line);
                 self.write_line(region, i, &line);
             }
             for i in (0..m).rev() {
-                let line = region.before.pop_back().unwrap_or_else(|| blank.clone());
-                self.write_line(region, i, &line);
+                let line = region.before.pop_back();
+                self.write_line(region, i, line.as_ref().unwrap_or(&blank));
             }
-            for line in leaving.into_iter().rev() {
-                region.after.push_front(line);
-            }
-            region.after.truncate(region.capacity);
+            region.keep_after(leaving);
         }
     }
 
@@ -864,9 +884,6 @@ impl Screen {
             self.scroll_down(1);
             (self.scroll_top, self.scroll_bottom) = (top_margin, bottom_margin);
         }
-        for line in leaving.into_iter().rev() {
-            region.after.push_front(line);
-        }
-        region.after.truncate(region.capacity);
+        region.keep_after(leaving);
     }
 }

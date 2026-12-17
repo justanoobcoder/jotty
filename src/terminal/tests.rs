@@ -3636,10 +3636,7 @@ fn output_in_margins_keeps_the_pixel_offset() {
     let view = (t.screen().display_offset(), t.screen().scroll_px());
     assert_eq!(view, (1, 5));
     t.feed(b"\x1b[2;3r\x1b[3;1H\n");
-    assert_eq!(
-        (t.screen().display_offset(), t.screen().scroll_px()),
-        view
-    );
+    assert_eq!((t.screen().display_offset(), t.screen().scroll_px()), view);
 }
 
 // ---- Smooth scroll regions (OSC 2254) ----------------------------------
