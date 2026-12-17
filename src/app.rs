@@ -423,6 +423,8 @@ struct BeforeOutput {
     alt: bool,
     selected: Option<Vec<(isize, u64)>>,
     marked: Vec<(isize, u64)>,
+    /// How many times a scroll region moved cells.
+    region_moves: u64,
 }
 
 /// Something a window asks of the whole application, done after the event
@@ -1596,6 +1598,7 @@ impl TermWindow {
             alt: screen.is_alt_screen(),
             selected: self.selection.map(|s| s.live_rows(screen)),
             marked: self.file_marks.live_rows(screen),
+            region_moves: screen.scroll_region_moves(),
         }
     }
 
@@ -1608,6 +1611,7 @@ impl TermWindow {
             alt: alt_before,
             selected,
             marked,
+            region_moves,
         } = before;
         let screen = self.term.screen_mut();
         let responses = screen.take_responses();
@@ -1682,8 +1686,12 @@ impl TermWindow {
             // Another buffer means other text; history and alternate
             // screens never share lines.
             let same_buffer = alt_before == screen.is_alt_screen();
+            // A region moved cells under the selection: it isn't moved
+            // along with them, so it goes.
+            let region_moved = screen.scroll_region_moves() != region_moves;
             if let (Some(selection), Some(rows)) = (&mut self.selection, selected) {
-                let keep = same_buffer && selection.follow_output(screen, &rows, delta);
+                let keep =
+                    same_buffer && !region_moved && selection.follow_output(screen, &rows, delta);
                 if !keep {
                     self.selection = None;
                     self.selecting = false;

@@ -8,6 +8,7 @@ pub mod graphics;
 pub mod grid;
 mod icon;
 mod osc99;
+pub mod scroll_region;
 mod sixel;
 mod strings;
 
@@ -19,6 +20,7 @@ use graphics::Graphics;
 pub use grid::{Cell, Color, Extra, Flags, Grid, Mark, Row, RowRef, Underline};
 pub use icon::{Icon, IconData};
 use osc99::Osc99;
+use scroll_region::ScrollRegion;
 use strings::{StringTable, Table};
 use unicode_segmentation::GraphemeCursor;
 use vte::{Params, Perform};
@@ -593,6 +595,10 @@ pub struct Screen {
     graphics: [Graphics; 2],
     /// The cell size in pixels, for pixel size reports.
     cell_size: (u32, u32),
+    /// The smooth scroll regions of the screen in use (OSC 2254).
+    scroll_regions: Vec<ScrollRegion>,
+    /// How many times a region moved cells.
+    scroll_region_moves: u64,
     /// Kitty keyboard protocol flags of the primary and alternate screen,
     /// with the flags saved by pushes.
     keyboard: [KeyboardFlags; 2],
@@ -1001,6 +1007,8 @@ impl Screen {
             finished_command: None,
             graphics: Default::default(),
             cell_size: (10, 20),
+            scroll_regions: Vec::new(),
+            scroll_region_moves: 0,
             keyboard: Default::default(),
         }
     }
@@ -1884,6 +1892,10 @@ impl Screen {
     /// Sets the cell size in pixels, which sizes images in cells.
     pub fn set_cell_size(&mut self, width: u32, height: u32) {
         let size = (width.max(1), height.max(1));
+        if size != self.cell_size {
+            // The offsets of the regions are in pixels.
+            self.remove_scroll_regions();
+        }
         self.cell_size = size;
         for graphics in &mut self.graphics {
             graphics.set_cell(size);
@@ -2075,6 +2087,7 @@ impl Screen {
         if cols == self.cols && rows == self.rows {
             return;
         }
+        self.remove_scroll_regions();
 
         // Positions of the last printed character are stale.
         self.last_printed = None;
@@ -2259,6 +2272,10 @@ impl Screen {
         let (top, bottom) = (self.scroll_top, self.scroll_bottom);
         let template = self.cursor.template;
         let keep = top == 0 && !self.alt_active;
+        if !self.scroll_regions.is_empty() {
+            let into_history = keep.then(|| n.min(bottom + 1 - top));
+            self.scroll_regions_moved(top..=bottom, into_history);
+        }
         let line = self.top_line();
         let scrolled = self.grid_mut().scroll_up(top, bottom, n, &template, keep);
         self.scrolled_rows += scrolled as u64;
@@ -2290,6 +2307,9 @@ impl Screen {
     fn scroll_down(&mut self, n: usize) {
         let (top, bottom) = (self.scroll_top, self.scroll_bottom);
         let template = self.cursor.template;
+        if !self.scroll_regions.is_empty() {
+            self.scroll_regions_moved(top..=bottom, None);
+        }
         self.grid_mut().scroll_down(top, bottom, n, &template);
         self.scroll_graphics(top, bottom, -(n as i64));
         self.move_prompt_end(top, bottom, n as isize);
@@ -2372,6 +2392,9 @@ impl Screen {
 
     fn insert_blanks(&mut self, n: usize) {
         let (row, col) = (self.cursor.row, self.cursor.col.min(self.cols - 1));
+        if !self.scroll_regions.is_empty() {
+            self.scroll_regions_edited(row);
+        }
         let n = n.min(self.cols - col);
         // A wide character at `col` moves whole; one the insertion lands in
         // the middle of can't.
@@ -2398,6 +2421,9 @@ impl Screen {
 
     fn delete_chars(&mut self, n: usize) {
         let (row, col) = (self.cursor.row, self.cursor.col.min(self.cols - 1));
+        if !self.scroll_regions.is_empty() {
+            self.scroll_regions_edited(row);
+        }
         let n = n.min(self.cols - col);
         self.split_wide(row, col);
         self.split_wide(row, col + n - 1);
@@ -2417,6 +2443,9 @@ impl Screen {
         }
         let template = self.cursor.template;
         let bottom = self.scroll_bottom;
+        if !self.scroll_regions.is_empty() {
+            self.scroll_regions_moved(row..=bottom, None);
+        }
         self.grid_mut().scroll_down(row, bottom, n, &template);
         self.scroll_graphics(row, bottom, -(n as i64));
         self.move_prompt_end(row, bottom, n as isize);
@@ -2431,6 +2460,9 @@ impl Screen {
         }
         let template = self.cursor.template;
         let bottom = self.scroll_bottom;
+        if !self.scroll_regions.is_empty() {
+            self.scroll_regions_moved(row..=bottom, None);
+        }
         self.grid_mut()
             .scroll_up(row, bottom, n, &template, /* keep= */ false);
         self.scroll_graphics(row, bottom, n as i64);
@@ -2821,6 +2853,7 @@ impl Screen {
         self.modes.app_keypad = false;
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
+        self.remove_scroll_regions();
         self.sgr(&Params::default());
         self.cursor.charsets = Default::default();
         self.cursor.active_charset = 0;
@@ -2860,6 +2893,7 @@ impl Screen {
         if on == self.alt_active {
             return;
         }
+        self.remove_scroll_regions();
         self.alt_active = on;
         if on {
             // Whatever the program before set is not for this one.
@@ -3431,6 +3465,9 @@ impl Perform for Screen {
             ([], 'Z') => self.back_tab(arg(0, 1)),
             ([] | [b'?'], 'J') => {
                 let (row, col) = (self.cursor.row, self.cursor.col);
+                if matches!(raw(0), 2 | 3 | 22) && !self.scroll_regions.is_empty() {
+                    self.scroll_regions_moved(0..=self.rows - 1, None);
+                }
                 match raw(0) {
                     0 => {
                         self.erase_to_end_of_row(row, col);
@@ -3626,6 +3663,9 @@ impl Perform for Screen {
             ([], b'=') => self.modes.app_keypad = true,
             ([], b'>') => self.modes.app_keypad = false,
             ([b'#'], b'8') => {
+                if !self.scroll_regions.is_empty() {
+                    self.scroll_regions_moved(0..=self.rows - 1, None);
+                }
                 for row in &mut self.grid_mut().rows {
                     row.wrapped = false;
                     for cell in row.cells_mut() {
@@ -3772,6 +3812,7 @@ impl Perform for Screen {
                 }
             }
             [b"99", metadata, payload @ ..] => self.osc99(metadata, payload, bell_terminated),
+            [b"2254", keys] => self.scroll_region_osc(keys, bell_terminated),
             [b"133", kind, rest @ ..] => {
                 let (row, col) = self.cursor();
                 let mark = match kind.first() {

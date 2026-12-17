@@ -3584,3 +3584,563 @@ fn a_view_scrolled_by_pixels_only_is_scrolled_until_reset() {
     t.screen_mut().reset_display();
     assert!(!t.screen().is_scrolled());
 }
+
+// ---- Smooth scroll regions (OSC 2254) ----------------------------------
+
+/// A terminal with cells of 10 by 20 pixels whose rows hold the letters
+/// `A`, `B`, ... one each.
+fn lettered(cols: usize, rows: usize) -> Terminal {
+    let mut t = Terminal::new(cols, rows, 100);
+    for row in 0..rows {
+        let letter = (b'A' + row as u8) as char;
+        t.feed(format!("\x1b[{};1H{letter}", row + 1).as_bytes());
+    }
+    t.feed(b"\x1b[1;1H");
+    t
+}
+
+fn osc2254(t: &mut Terminal, keys: &str) {
+    t.feed(format!("\x1b]2254;{keys}\x1b\\").as_bytes());
+}
+
+/// What the terminal replies to a query for region `id`.
+fn region_state(t: &mut Terminal, id: u32) -> String {
+    t.screen_mut().take_responses();
+    osc2254(t, &format!("a=q:i={id}"));
+    let reply = String::from_utf8(t.screen_mut().take_responses()).unwrap();
+    reply
+        .strip_prefix("\x1b]2254;a=q:")
+        .and_then(|r| r.strip_suffix("\x1b\\"))
+        .unwrap()
+        .to_string()
+}
+
+fn reply_to(t: &mut Terminal, keys: &str) -> String {
+    t.screen_mut().take_responses();
+    osc2254(t, keys);
+    String::from_utf8(t.screen_mut().take_responses()).unwrap()
+}
+
+#[test]
+fn malformed_region_commands_are_ignored_entirely() {
+    let mut t = lettered(6, 6);
+    for keys in [
+        "",
+        "i=1:y=2:h=4",
+        "a=d",
+        "a=d:i=0",
+        "a=d:i=-1",
+        "a=d:i=1:z=1",
+        "a=d:i=1:n=4",
+        "a=d:i=1:x=0",
+        "a=d:i=1:y=0",
+        "a=d:i=1:w=-1",
+        "a=d:i=1:o=x",
+        "a=d:i=1:k=0",
+        "a=d:i=1:p=2",
+        "a=d:i=1:P=2147483648",
+        "a=d:i=1:e=1",
+        "a=d:i=1::y=2",
+        "a=d:i=1:y",
+        "a=x:i=1",
+        "a=dd:i=1",
+        "a=d:i=1.5",
+        "a=s:i=1",
+        "a=d:i=1:y=2;h=3",
+    ] {
+        osc2254(&mut t, keys);
+        assert!(t.screen().scroll_regions().is_empty(), "{keys:?}");
+    }
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    assert_eq!(t.screen().scroll_regions().len(), 1);
+    // A scroll with an unknown key does nothing, nor does an unknown id.
+    osc2254(&mut t, "a=s:i=1:d=7:z=1");
+    osc2254(&mut t, "a=s:i=2:d=7");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=0:r=0:b=0:f=0");
+    assert!(t.screen_mut().take_responses().is_empty());
+}
+
+#[test]
+fn commands_are_silent_except_queries() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    osc2254(&mut t, "a=r:i=1");
+    osc2254(&mut t, "a=d:i=1:y=9");
+    assert!(t.screen_mut().take_responses().is_empty());
+}
+
+#[test]
+fn defining_a_region_checks_it_fits_and_does_not_overlap() {
+    let mut t = lettered(6, 6);
+    // Off the screen.
+    for keys in [
+        "a=d:i=1:y=5:h=4",
+        "a=d:i=1:x=5:w=3",
+        "a=d:i=1:y=7",
+        "a=d:i=1:x=7",
+    ] {
+        osc2254(&mut t, keys);
+        assert!(t.screen().scroll_regions().is_empty(), "{keys}");
+    }
+    // The position must be a multiple of the cell.
+    osc2254(&mut t, "a=d:i=1:y=1:h=2:P=5");
+    assert!(t.screen().scroll_regions().is_empty());
+    osc2254(&mut t, "a=d:i=1:y=1:h=2:P=40");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=40:r=0:b=0:f=0");
+    // Zero width and height reach the edge.
+    osc2254(&mut t, "a=d:i=2:x=4:y=3");
+    let rect = t.screen().scroll_regions()[1].rect();
+    assert_eq!((rect.col, rect.row, rect.cols, rect.rows), (3, 2, 3, 4));
+    // Overlapping another region.
+    osc2254(&mut t, "a=d:i=3:x=5:y=1:h=3");
+    assert_eq!(t.screen().scroll_regions().len(), 2);
+    // At most four.
+    osc2254(&mut t, "a=d:i=3:x=1:y=3:w=2:h=1");
+    osc2254(&mut t, "a=d:i=4:x=1:y=4:w=2:h=1");
+    osc2254(&mut t, "a=d:i=5:x=1:y=5:w=2:h=1");
+    assert_eq!(t.screen().scroll_regions().len(), 4);
+}
+
+#[test]
+fn redefining_a_region_replaces_it_and_an_invalid_one_keeps_it() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4:k=2");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    assert_eq!(lines(&t), ["A", "C", "D", "E", "", "F"]);
+    // Invalid: the old region stays as it was.
+    osc2254(&mut t, "a=d:i=1:y=2:h=9");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    // Valid, overlapping the old rectangle: offset and kept rows are reset.
+    osc2254(&mut t, "a=d:i=1:y=3:h=3:P=60");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=60:r=0:b=0:f=0");
+    assert_eq!(t.screen().scroll_regions().len(), 1);
+}
+
+#[test]
+fn scrolling_by_a_pixel_moves_a_row_and_back_again() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=1");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=1:r=19:b=1:f=0");
+    assert_eq!(lines(&t), ["A", "C", "D", "E", "", "F"]);
+    osc2254(&mut t, "a=s:i=1:d=-1");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=0:r=0:b=0:f=1");
+    assert_eq!(lines(&t), ["A", "B", "C", "D", "E", "F"]);
+    // Scrolling the other way: a blank row, then the offset goes negative.
+    osc2254(&mut t, "a=s:i=1:d=-1");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=-1:r=-19:b=0:f=1");
+    assert_eq!(lines(&t), ["A", "", "B", "C", "D", "F"]);
+}
+
+#[test]
+fn scrolling_by_many_rows_moves_them_all() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4:k=2");
+    osc2254(&mut t, "a=s:i=1:d=45");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=45:r=15:b=2:f=0");
+    assert_eq!(lines(&t), ["A", "E", "", "", "", "F"]);
+    // More than the region: everything moves in blank.
+    osc2254(&mut t, "a=s:i=1:d=1000");
+    assert_eq!(lines(&t), ["A", "", "", "", "", "F"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=1045:r=15:b=2:f=0");
+    osc2254(&mut t, "a=s:i=1:d=-1000");
+    assert_eq!(lines(&t), ["A", "", "", "", "", "F"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=45:r=-5:b=0:f=2");
+}
+
+#[test]
+fn absolute_scrolling_rounds_by_direction_and_restores_the_offset() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4:k=3");
+    osc2254(&mut t, "a=s:i=1:P=45");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=45:r=15:b=3:f=0");
+    assert_eq!(lines(&t), ["A", "E", "", "", "", "F"]);
+    // Backwards: down to the row below, offset negative.
+    osc2254(&mut t, "a=s:i=1:P=30");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=30:r=-10:b=1:f=2");
+    assert_eq!(lines(&t), ["A", "C", "D", "E", "", "F"]);
+    // The same position leaves the cells alone.
+    osc2254(&mut t, "a=s:i=1:P=30");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=30:r=-10:b=1:f=2");
+
+    // The terminal reset the offset: an absolute scroll to the position
+    // restores it.
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    t.feed(b"\x1b[3J");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=0:b=0:f=0");
+    osc2254(&mut t, "a=s:i=1:P=7");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=0:f=0");
+}
+
+#[test]
+fn kept_rows_come_back_up_to_the_capacity() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4:k=2");
+    osc2254(&mut t, "a=s:i=1:d=60");
+    // B, C and D left; only the two nearest are kept.
+    assert_eq!(lines(&t), ["A", "E", "", "", "", "F"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=60:r=0:b=2:f=0");
+    let region = &t.screen().scroll_regions()[0];
+    assert_eq!(region.offset(), 0);
+    osc2254(&mut t, "a=s:i=1:d=-60");
+    // C and D are back, B was discarded and comes back blank.
+    assert_eq!(lines(&t), ["A", "", "C", "D", "E", "F"]);
+}
+
+#[test]
+fn rows_moving_in_are_blank_and_the_edge_row_is_the_kept_one() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=1");
+    let screen = t.screen();
+    let region = &screen.scroll_regions()[0];
+    assert_eq!(region.offset(), 19);
+    let edge = screen.scroll_region_edge(region).unwrap();
+    assert_eq!(edge[0].c, 'B');
+    assert_eq!(edge.len(), 6);
+    // Drawing into the new row doesn't change the offset.
+    t.feed(b"\x1b[5;1HX");
+    assert_eq!(lines(&t), ["A", "C", "D", "E", "X", "F"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=1:r=19:b=1:f=0");
+    // Scrolling the other way by three rows: the nearest of the rows that
+    // moved out below is the edge.
+    osc2254(&mut t, "a=s:i=1:d=-40");
+    let screen = t.screen();
+    let region = &screen.scroll_regions()[0];
+    assert!(region.offset() < 0);
+    assert_eq!(screen.scroll_region_edge(region).unwrap()[0].c, 'D');
+}
+
+#[test]
+fn a_full_width_region_at_the_top_uses_the_scrollback() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"o1\r\no2\r\no3\r\no4\r\no5\r\no6");
+    assert_eq!(lines(&t), ["o3", "o4", "o5", "o6"]);
+    osc2254(&mut t, "a=d:i=1:k=2");
+    osc2254(&mut t, "a=s:i=1:d=40");
+    assert_eq!(lines(&t), ["o5", "o6", "", ""]);
+    let history = |t: &Terminal| -> Vec<String> {
+        t.screen().grid().history.iter().map(|r| r.text()).collect()
+    };
+    assert_eq!(history(&t), ["o1", "o2", "o3", "o4"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=40:r=0:b=2:f=0");
+    // Back: o4 and o3 are taken, not o2 and o1, which were there before.
+    osc2254(&mut t, "a=s:i=1:d=-60");
+    assert_eq!(lines(&t), ["", "o3", "o4", "o5"]);
+    assert_eq!(history(&t), ["o1", "o2"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=-20:r=0:b=0:f=2");
+}
+
+#[test]
+fn private_regions_keep_their_rows_out_of_the_scrollback() {
+    let mut t = lettered(6, 4);
+    osc2254(&mut t, "a=d:i=1:p=1:k=2");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert!(t.screen().grid().history.is_empty());
+    assert_eq!(lines(&t), ["B", "C", "D", ""]);
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(lines(&t), ["A", "B", "C", "D"]);
+    // Not full width, or not at the top: not for the scrollback either.
+    let mut t = lettered(6, 4);
+    osc2254(&mut t, "a=d:i=1:x=2");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert!(t.screen().grid().history.is_empty());
+}
+
+#[test]
+fn scrolling_the_screen_into_the_scrollback_scrolls_a_region_at_the_top() {
+    let mut t = lettered(6, 4);
+    osc2254(&mut t, "a=d:i=1:k=2");
+    t.feed(b"\x1b[4;1H\n");
+    assert_eq!(lines(&t), ["B", "C", "D", ""]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=20:r=0:b=1:f=0");
+    // The row comes back from the scrollback with the others.
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(lines(&t), ["A", "B", "C", "D"]);
+    assert!(t.screen().grid().history.is_empty());
+}
+
+#[test]
+fn clearing_the_scrollback_forgets_the_rows_a_region_could_take_back() {
+    let mut t = lettered(6, 4);
+    osc2254(&mut t, "a=d:i=1:k=2");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=20:r=0:b=1:f=0");
+    t.feed(b"\x1b[3J");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=20:r=0:b=0:f=0");
+}
+
+/// A terminal with a region over rows 2 to 5 that was scrolled by a row.
+fn scrolled_region() -> Terminal {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    t
+}
+
+#[test]
+fn rows_moving_under_a_region_discard_what_it_kept() {
+    for (what, bytes) in [
+        ("line feed at the bottom", &b"\x1b[6;1H\n"[..]),
+        ("SU", b"\x1b[S"),
+        ("SD", b"\x1b[T"),
+        ("reverse index at the top", b"\x1b[1;1H\x1bM"),
+        ("IL", b"\x1b[3;1H\x1b[L"),
+        ("DL", b"\x1b[3;1H\x1b[M"),
+        ("ED 2", b"\x1b[2J"),
+        ("ED 3", b"\x1b[3J"),
+        ("ED 22", b"\x1b[22J"),
+        ("DECALN", b"\x1b#8"),
+    ] {
+        let mut t = scrolled_region();
+        t.feed(bytes);
+        // The position stays, the offset and the kept rows are gone.
+        assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=0:b=0:f=0", "{what}");
+    }
+}
+
+#[test]
+fn unrelated_changes_keep_what_a_region_kept() {
+    for (what, bytes) in [
+        ("IL below it", &b"\x1b[6;1H\x1b[L"[..]),
+        ("ICH", b"\x1b[3;1H\x1b[@"),
+        ("DCH", b"\x1b[3;1H\x1b[P"),
+        ("IRM", b"\x1b[3;1H\x1b[4hx\x1b[4l"),
+        ("ED 0", b"\x1b[6;1H\x1b[J"),
+        ("EL", b"\x1b[3;1H\x1b[2K"),
+    ] {
+        let mut t = scrolled_region();
+        t.feed(bytes);
+        assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0", "{what}");
+    }
+}
+
+#[test]
+fn inserting_and_deleting_characters_discards_horizontal_regions() {
+    for (what, bytes) in [
+        ("ICH", &b"\x1b[2;1H\x1b[@"[..]),
+        ("DCH", b"\x1b[2;1H\x1b[P"),
+        ("IRM", b"\x1b[2;1H\x1b[4hx"),
+    ] {
+        let mut t = Terminal::new(10, 3, 100);
+        t.feed(b"abcdefghij\r\n0123456789");
+        osc2254(&mut t, "a=d:i=1:o=h:x=3:w=4:y=1:h=2:k=2");
+        osc2254(&mut t, "a=s:i=1:d=3");
+        assert_eq!(region_state(&mut t, 1), "i=1:P=3:r=7:b=1:f=0");
+        t.feed(bytes);
+        assert_eq!(region_state(&mut t, 1), "i=1:P=3:r=0:b=0:f=0", "{what}");
+    }
+}
+
+#[test]
+fn horizontal_regions_scroll_columns() {
+    let mut t = Terminal::new(10, 3, 100);
+    t.feed(b"abcdefghij\r\n0123456789");
+    osc2254(&mut t, "a=d:i=1:o=h:x=3:w=4:y=1:h=2:k=2");
+    osc2254(&mut t, "a=s:i=1:d=3");
+    // Columns 3 to 6 moved left, a blank one came in at the right edge.
+    assert_eq!(lines(&t), ["abdef ghij", "01345 6789", ""]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=3:r=7:b=1:f=0");
+    let screen = t.screen();
+    let edge = screen
+        .scroll_region_edge(&screen.scroll_regions()[0])
+        .unwrap();
+    assert_eq!(edge.iter().map(|c| c.c).collect::<String>(), "c2");
+    // The kept column comes back.
+    osc2254(&mut t, "a=s:i=1:d=-3");
+    assert_eq!(lines(&t), ["abcdefghij", "0123456789", ""]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=0:r=0:b=0:f=1");
+    // The cell width is the unit.
+    osc2254(&mut t, "a=s:i=1:d=10");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=10:r=0:b=1:f=0");
+}
+
+#[test]
+fn wide_characters_crossing_the_rectangle_are_removed_when_it_scrolls() {
+    let mut t = Terminal::new(8, 3, 100);
+    // Cells 3 and 4: the rectangle ends after column 4 (index 3).
+    t.feed("\x1b[2;4H\u{65e5}\x1b[3;1Hxy".as_bytes());
+    osc2254(&mut t, "a=d:i=1:x=1:w=4:y=1:h=3");
+    assert!(lines(&t)[1].contains('\u{65e5}'));
+    osc2254(&mut t, "a=s:i=1:d=1");
+    assert!(lines(&t).iter().all(|l| !l.contains('\u{65e5}')));
+    let spacer = cell(&t, 1, 4);
+    assert!(!spacer.flags.contains(Flags::WIDE_SPACER));
+    // One entirely inside stays.
+    let mut t = Terminal::new(8, 3, 100);
+    t.feed("\x1b[2;2H\u{65e5}".as_bytes());
+    osc2254(&mut t, "a=d:i=1:x=1:w=4:y=1:h=3");
+    osc2254(&mut t, "a=s:i=1:d=1");
+    assert!(lines(&t)[0].contains('\u{65e5}'));
+}
+
+#[test]
+fn removing_regions() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=2");
+    osc2254(&mut t, "a=d:i=2:y=4:h=2");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    osc2254(&mut t, "a=r:i=1");
+    assert_eq!(region_state(&mut t, 1), "i=1");
+    assert_eq!(region_state(&mut t, 2), "i=2:P=0:r=0:b=0:f=0");
+    osc2254(&mut t, "a=r:i=7");
+    assert_eq!(t.screen().scroll_regions().len(), 1);
+    osc2254(&mut t, "a=r");
+    assert!(t.screen().scroll_regions().is_empty());
+    // The id can be used again, with nothing kept.
+    osc2254(&mut t, "a=d:i=1:y=2:h=2");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=0:r=0:b=0:f=0");
+}
+
+#[test]
+fn resets_resizes_and_screen_switches_remove_regions() {
+    let define = |t: &mut Terminal| {
+        osc2254(t, "a=d:i=1:y=2:h=2");
+        assert_eq!(t.screen().scroll_regions().len(), 1);
+    };
+    let mut t = lettered(6, 6);
+    define(&mut t);
+    t.feed(b"\x1bc");
+    assert!(t.screen().scroll_regions().is_empty());
+    define(&mut t);
+    t.feed(b"\x1b[!p");
+    assert!(t.screen().scroll_regions().is_empty());
+    define(&mut t);
+    t.feed(b"\x1b[?1049h");
+    assert!(t.screen().scroll_regions().is_empty());
+    define(&mut t);
+    t.feed(b"\x1b[?1049l");
+    assert!(t.screen().scroll_regions().is_empty());
+    define(&mut t);
+    t.feed(b"\x1b[?47h");
+    assert!(t.screen().scroll_regions().is_empty());
+    t.feed(b"\x1b[?47l");
+    define(&mut t);
+    t.screen_mut().resize(6, 5);
+    assert!(t.screen().scroll_regions().is_empty());
+    define(&mut t);
+    // The same size is no change.
+    t.screen_mut().resize(6, 5);
+    t.screen_mut().set_cell_size(10, 20);
+    assert_eq!(t.screen().scroll_regions().len(), 1);
+    // A font size change.
+    t.screen_mut().set_cell_size(12, 24);
+    assert!(t.screen().scroll_regions().is_empty());
+    // Removing them explicitly, as the application can.
+    define(&mut t);
+    t.screen_mut().remove_scroll_regions();
+    assert!(t.screen().scroll_regions().is_empty());
+}
+
+#[test]
+fn replies_to_a_plain_query_come_before_the_device_attributes() {
+    let mut t = term(10, 3);
+    t.feed(b"\x1b]2254;a=q\x1b\\\x1b[c");
+    assert_eq!(
+        t.screen_mut().take_responses(),
+        b"\x1b]2254;a=q:n=4\x1b\\\x1b[?62;4;22c"
+    );
+    // The reply ends as the query did.
+    t.feed(b"\x1b]2254;a=q\x07");
+    assert_eq!(t.screen_mut().take_responses(), b"\x1b]2254;a=q:n=4\x07");
+    // i=0 is a plain query.
+    assert_eq!(reply_to(&mut t, "a=q:i=0"), "\x1b]2254;a=q:n=4\x1b\\");
+}
+
+#[test]
+fn feature_queries_echo_what_is_supported_with_non_default_values() {
+    let mut t = term(10, 3);
+    let mut features = |keys: &str| reply_to(&mut t, keys);
+    assert_eq!(
+        features("a=q:e=d:o=h:k=3"),
+        "\x1b]2254;a=q:e=d:o=h:k=3\x1b\\"
+    );
+    assert_eq!(features("a=q:e=s:P=0"), "\x1b]2254;a=q:e=s:P=0\x1b\\");
+    // Defaults, the id and what the action doesn't take are left out.
+    assert_eq!(
+        features("a=q:e=d:i=3:x=1:y=4:o=v:d=5"),
+        "\x1b]2254;a=q:e=d:y=4\x1b\\"
+    );
+    // Not supported: invalid values, unknown keys, unknown actions.
+    assert_eq!(
+        features("a=q:e=d:o=x:z=1:w=2"),
+        "\x1b]2254;a=q:e=d:w=2\x1b\\"
+    );
+    assert_eq!(
+        features("a=q:e=s:d=5:P=7"),
+        "\x1b]2254;a=q:e=s:d=5:P=7\x1b\\"
+    );
+    assert_eq!(features("a=q:e=z:o=h"), "\x1b]2254;a=q\x1b\\");
+    assert_eq!(features("a=q:e=r"), "\x1b]2254;a=q:e=r\x1b\\");
+    assert_eq!(features("a=q:e=q"), "\x1b]2254;a=q:e=q\x1b\\");
+}
+
+#[test]
+fn region_queries_report_the_state_or_just_the_id() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4:k=3:P=20");
+    osc2254(&mut t, "a=s:i=1:d=13");
+    t.screen_mut().take_responses();
+    t.feed(b"\x1b]2254;a=q:i=1\x07");
+    assert_eq!(
+        t.screen_mut().take_responses(),
+        b"\x1b]2254;a=q:i=1:P=33:r=7:b=1:f=0\x07"
+    );
+    assert_eq!(reply_to(&mut t, "a=q:i=9"), "\x1b]2254;a=q:i=9\x1b\\");
+}
+
+#[test]
+fn images_in_a_region_move_with_it_and_go_when_past_what_is_kept() {
+    let mut t = Terminal::new(6, 6, 100);
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=2,r=1;AAAA\x1b\\\x1b[1;1H");
+    assert_eq!(t.screen().graphics().placements().len(), 1);
+    let line = t.screen().graphics().placements()[0].line;
+    osc2254(&mut t, "a=d:i=1:y=2:h=3");
+    // Defining doesn't move anything.
+    assert_eq!(t.screen().graphics().placements()[0].line, line);
+    osc2254(&mut t, "a=s:i=1:d=20");
+    let p = t.screen().graphics().placements()[0];
+    assert_eq!((p.line, p.region), (line - 1, 1));
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert_eq!(t.screen().graphics().placements()[0].line, line - 2);
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert!(t.screen().graphics().placements().is_empty());
+}
+
+#[test]
+fn images_in_other_columns_stay_and_discarding_clips_the_rest() {
+    let mut t = Terminal::new(6, 6, 100);
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=4,r=1;AAAA\x1b\\\x1b[1;1H");
+    // Wider than the region: not moved.
+    osc2254(&mut t, "a=d:i=1:x=1:w=2:y=2:h=3");
+    let line = t.screen().graphics().placements()[0].line;
+    osc2254(&mut t, "a=s:i=1:d=20");
+    let p = t.screen().graphics().placements()[0];
+    assert_eq!((p.line, p.region), (line, 0));
+    // An image inside the columns that goes out of the rows is cut when
+    // the region is removed.
+    let mut t = Terminal::new(6, 6, 100);
+    t.feed(b"\x1b[5;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=3;AAAA\x1b\\\x1b[1;1H");
+    osc2254(&mut t, "a=d:i=1:y=2:h=3");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert_eq!(t.screen().graphics().placements()[0].region, 1);
+    osc2254(&mut t, "a=r:i=1");
+    assert!(t.screen().graphics().placements().is_empty());
+}
+
+#[test]
+fn moving_cells_is_counted_for_the_selection() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    let before = t.screen().scroll_region_moves();
+    osc2254(&mut t, "a=s:i=1:d=3");
+    assert_eq!(t.screen().scroll_region_moves(), before + 1);
+    // Only the offset changes.
+    osc2254(&mut t, "a=s:i=1:d=3");
+    assert_eq!(t.screen().scroll_region_moves(), before + 1);
+}
