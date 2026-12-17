@@ -3,6 +3,10 @@ CHANGELOG
 
 ## Unreleased
 
+### Features
+
+- Scrolling the history with a touchpad moves smoothly instead of a whole line at a time
+
 ## 2.6.0
 
 ### Features
