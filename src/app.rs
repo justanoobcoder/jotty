@@ -118,6 +118,7 @@ use crate::renderer::{self, Frame, Renderer, Theme, gl, software};
 use crate::search::{self, Direction, Matches};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
+use crate::terminal::scroll_region;
 use crate::terminal::{
     ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MAX_TITLE_CHARS, MouseEncoding,
     MouseMode, Notification, NotifyRequest, Screen, Terminal, truncate,
@@ -2708,7 +2709,9 @@ impl TermWindow {
         self.term.screen().scroll_px().min(most)
     }
 
-    /// The visible cell under a surface-local position, as (column, row).
+    /// The visible cell under a surface-local position, as (column, row):
+    /// the one drawn there, which in a smooth scroll region is moved by its
+    /// offset.
     fn cell_at(&self, (x, y): (f64, f64)) -> (usize, usize) {
         let scale = self.scale;
         let pad = f64::from(self.padding());
@@ -2719,7 +2722,14 @@ impl TermWindow {
         let row = ((y * scale - pad - shift) / f64::from(cell.height))
             .floor()
             .max(0.0) as usize;
-        (col.min(screen.cols() - 1), row.min(screen.rows() - 1))
+        let at = (col.min(screen.cols() - 1), row.min(screen.rows() - 1));
+        // Regions are drawn where they are while the view is scrolled.
+        if screen.scroll_regions().is_empty() || screen.display_offset() > 0 || shift > 0.0 {
+            return at;
+        }
+        let pixel = (x * scale - pad, y * scale - pad);
+        let size = (f64::from(cell.width), f64::from(cell.height));
+        scroll_region::drawn_cell(screen.scroll_regions(), at, pixel, size)
     }
 
     /// The pixel of the text area under a surface-local position, as (x,

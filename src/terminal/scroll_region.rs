@@ -353,6 +353,36 @@ fn feature_query(pairs: &[(u8, &[u8])], queried: &[u8]) -> Option<Command> {
     Some(Command::Query(Query::Features(reply)))
 }
 
+/// The cell drawn under the pointer, which is in `cell` unshifted, at
+/// pixel `(x, y)` of the grid, for cells of `size` pixels. In a region the
+/// cells are drawn moved by its offset; at the partially visible line at
+/// its edge the cell is the one at the edge of the rectangle.
+#[must_use]
+pub fn drawn_cell(
+    regions: &[ScrollRegion],
+    cell: (usize, usize),
+    (x, y): (f64, f64),
+    size: (f64, f64),
+) -> (usize, usize) {
+    let (col, row) = cell;
+    let Some(region) = regions.iter().find(|r| {
+        let rect = r.rect;
+        (rect.col..rect.col + rect.cols).contains(&col)
+            && (rect.row..rect.row + rect.rows).contains(&row)
+    }) else {
+        return cell;
+    };
+    let rect = region.rect;
+    let offset = region.offset as f64;
+    let clamp = |at: f64, first: usize, count: usize| {
+        (at.floor().max(first as f64) as usize).min(first + count - 1)
+    };
+    match region.orientation {
+        Orientation::Vertical => (col, clamp((y - offset) / size.1, rect.row, rect.rows)),
+        Orientation::Horizontal => (clamp((x - offset) / size.0, rect.col, rect.cols), row),
+    }
+}
+
 impl Screen {
     /// Handles `OSC 2254 ; params ST`.
     pub(super) fn scroll_region_osc(&mut self, params: &[u8], bell_terminated: bool) {

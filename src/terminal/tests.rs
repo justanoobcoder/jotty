@@ -4144,3 +4144,43 @@ fn moving_cells_is_counted_for_the_selection() {
     osc2254(&mut t, "a=s:i=1:d=3");
     assert_eq!(t.screen().scroll_region_moves(), before + 1);
 }
+
+#[test]
+fn the_cell_under_the_pointer_is_the_one_drawn_there() {
+    use super::scroll_region::drawn_cell;
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:x=2:w=3:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=5");
+    let regions = t.screen().scroll_regions();
+    assert_eq!(regions[0].offset(), 15);
+    let size = (10.0, 20.0);
+    // The cells drawn 15 pixels down: row 2's cell is at y 55 to 75.
+    assert_eq!(drawn_cell(regions, (2, 3), (25.0, 70.0), size), (2, 2));
+    assert_eq!(drawn_cell(regions, (2, 2), (25.0, 55.0), size), (2, 2));
+    // In the edge line at the top of the rectangle: its first row.
+    assert_eq!(drawn_cell(regions, (2, 1), (25.0, 30.0), size), (2, 1));
+    // At the bottom of the rectangle, the cell drawn there is the one above.
+    assert_eq!(drawn_cell(regions, (2, 4), (25.0, 79.0), size), (2, 3));
+    // Outside the rectangle: where the pointer is.
+    assert_eq!(drawn_cell(regions, (0, 3), (5.0, 70.0), size), (0, 3));
+    assert_eq!(drawn_cell(regions, (2, 0), (25.0, 10.0), size), (2, 0));
+    assert_eq!(drawn_cell(&[], (2, 3), (25.0, 70.0), size), (2, 3));
+}
+
+#[test]
+fn the_cell_under_the_pointer_of_a_horizontal_region() {
+    use super::scroll_region::drawn_cell;
+    let mut t = Terminal::new(10, 3, 100);
+    osc2254(&mut t, "a=d:i=1:o=h:x=3:w=4:y=1:h=2");
+    osc2254(&mut t, "a=s:i=1:d=3");
+    let regions = t.screen().scroll_regions();
+    // Offset 7: the cell in column 4 is drawn at x 47 to 57.
+    assert_eq!(
+        drawn_cell(regions, (5, 1), (52.0, 25.0), (10.0, 20.0)),
+        (4, 1)
+    );
+    assert_eq!(
+        drawn_cell(regions, (2, 1), (22.0, 25.0), (10.0, 20.0)),
+        (2, 1)
+    );
+}
