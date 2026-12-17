@@ -3535,7 +3535,8 @@ impl TermWindow {
 
     fn scroll(&mut self, axis: &AxisScroll) {
         let touchpad = axis.value120 == 0 && axis.discrete == 0;
-        if touchpad && !self.term.screen().is_alt_screen() {
+        // Hint labels sit on whole rows, so they keep scrolling by rows.
+        if touchpad && !self.term.screen().is_alt_screen() && self.hints.is_none() {
             self.scroll_pixels(axis);
             return;
         }
