@@ -2,6 +2,8 @@
 //! and recognizes jotty's own shortcuts. Keys use xterm's encoding unless
 //! the program turned on the kitty keyboard protocol.
 
+use std::fmt::Write;
+
 use smithay_client_toolkit::seat::keyboard::{Keysym, Modifiers};
 
 use crate::terminal::{MouseEncoding, MouseMode};
@@ -813,12 +815,12 @@ pub struct DetailedMouseEvent {
     pub time_ms: u32,
 }
 
-/// A value that may be negative: its magnitude, then `:1` if it is.
-fn signed(value: i64) -> String {
+/// Writes a value that may be negative: its magnitude, then `:1` if it is.
+fn write_signed(out: &mut String, value: i64) {
     if value < 0 {
-        format!("{}:1", -value)
+        let _ = write!(out, "{}:1", -value);
     } else {
-        value.to_string()
+        let _ = write!(out, "{value}");
     }
 }
 
@@ -833,10 +835,36 @@ pub fn encode_detailed(event: &DetailedMouseEvent) -> Vec<u8> {
         + 8 * u32::from(m.logo)
         + 64 * u32::from(m.caps_lock)
         + 128 * u32::from(m.num_lock);
-    let (kind, extra) = match event.kind {
-        DetailedKind::Press { button, count } => (1, format!(";{button};{count}")),
-        DetailedKind::Release { button, count } => (2, format!(";{button};{count}")),
-        DetailedKind::Motion => (3, String::new()),
+    let kind = match event.kind {
+        DetailedKind::Press { .. } => 1,
+        DetailedKind::Release { .. } => 2,
+        DetailedKind::Motion => 3,
+        DetailedKind::Scroll { .. } => 4,
+        DetailedKind::Enter => 5,
+        DetailedKind::Leave => 6,
+    };
+    let mut out = String::with_capacity(64);
+    let _ = write!(
+        out,
+        "\x1b[>{kind}:{};{};{};",
+        event.serial,
+        event.col + 1,
+        event.row + 1
+    );
+    write_signed(&mut out, event.x);
+    out.push(';');
+    write_signed(&mut out, event.y);
+    let _ = write!(
+        out,
+        ";{};{mods};{}:{}",
+        event.buttons,
+        event.time_ms / 1000,
+        event.time_ms % 1000 * 1000,
+    );
+    match event.kind {
+        DetailedKind::Press { button, count } | DetailedKind::Release { button, count } => {
+            let _ = write!(out, ";{button};{count}");
+        }
         DetailedKind::Scroll {
             dx,
             dy,
@@ -844,29 +872,17 @@ pub fn encode_detailed(event: &DetailedMouseEvent) -> Vec<u8> {
             source,
             phase,
             flags,
-        } => (
-            4,
-            format!(
-                ";{};{};{unit};{source};{phase};{flags}",
-                signed(dx),
-                signed(dy)
-            ),
-        ),
-        DetailedKind::Enter => (5, String::new()),
-        DetailedKind::Leave => (6, String::new()),
-    };
-    format!(
-        "\x1b[>{kind}:{};{};{};{};{};{};{mods};{}:{}{extra}M",
-        event.serial,
-        event.col + 1,
-        event.row + 1,
-        signed(event.x),
-        signed(event.y),
-        event.buttons,
-        event.time_ms / 1000,
-        event.time_ms % 1000 * 1000,
-    )
-    .into_bytes()
+        } => {
+            out.push(';');
+            write_signed(&mut out, dx);
+            out.push(';');
+            write_signed(&mut out, dy);
+            let _ = write!(out, ";{unit};{source};{phase};{flags}");
+        }
+        DetailedKind::Motion | DetailedKind::Enter | DetailedKind::Leave => {}
+    }
+    out.push('M');
+    out.into_bytes()
 }
 
 #[cfg(test)]
