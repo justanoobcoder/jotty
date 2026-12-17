@@ -726,9 +726,7 @@ impl ImageQuad {
     /// are. Returns whether anything is left.
     fn shift_into(&mut self, clip: [f32; 4], d: (f32, f32)) -> bool {
         let [x, y, w, h] = self.rect;
-        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-        let inside = cx >= clip[0] && cx < clip[2] && cy >= clip[1] && cy < clip[3];
-        !inside || self.fixed || self.shift_clip(clip, d)
+        self.fixed || !in_rect([x, y, x + w, y + h], clip) || self.shift_clip(clip, d)
     }
 }
 
@@ -779,7 +777,7 @@ fn placement_quads(
                 uid: image.uid,
                 rect,
                 uv,
-                fixed: region.is_some(),
+                fixed: true,
             });
         }
     }
@@ -914,11 +912,7 @@ fn shift_quads(
         let at = |i: usize, field: usize| start + i * VERTEX_FLOATS + field;
         let (x0, y0) = (vertices[at(0, 0)], vertices[at(0, 1)]);
         let (x1, y1) = (vertices[at(4, 0)], vertices[at(4, 1)]);
-        let inside = {
-            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            cx >= left && cx < right && cy >= top && cy < bottom
-        };
-        if inside_only && !inside {
+        if inside_only && !in_rect([x0, y0, x1, y1], clip) {
             vertices.copy_within(start..start + QUAD, kept);
             kept += QUAD;
             continue;
@@ -954,6 +948,16 @@ fn shift_quads(
         kept += QUAD;
     }
     vertices.truncate(kept);
+}
+
+/// Whether the quad `[x0, y0, x1, y1]` belongs to the rectangle `clip`, `[left,
+/// top, right, bottom]`: its center is in it, or its top-left corner is, as a
+/// wide character's cell at the last column has its center on the edge.
+fn in_rect([x0, y0, x1, y1]: [f32; 4], [left, top, right, bottom]: [f32; 4]) -> bool {
+    let inside = |at: f32, first: f32, last: f32| at >= first && at < last;
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    (inside(cx, left, right) || inside(x0, left, right))
+        && (inside(cy, top, bottom) || inside(y0, top, bottom))
 }
 
 /// A scroll region as drawn: where its rectangle is, how far its cells are
@@ -2507,6 +2511,46 @@ mod tests {
         assert_eq!(image, (0.0, 55.0, 10.0, 80.0));
         let uv_bottom = batch.vertices[batch.images[0].0 * VERTEX_FLOATS..][4 * VERTEX_FLOATS + 3];
         assert!((uv_bottom - 25.0 / 40.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn images_wider_than_a_region_are_neither_moved_nor_cut() {
+        let mut term = Terminal::new(4, 5, 0);
+        term.feed(b"\x1b[?25l\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=4,r=1;AAAA\x1b\\\x1b[1;1H");
+        term.feed(b"\x1b]2254;a=d:i=1:x=1:w=2:y=2:h=3\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        assert_eq!(bounds(&batch, 3.0), [(0.0, 40.0, 40.0, 60.0)]);
+    }
+
+    #[test]
+    fn a_wide_cell_at_the_last_column_of_a_region_moves_with_it() {
+        // Its quad is centered on the rectangle's edge.
+        let mut vertices = Batch::default();
+        vertices.rect(10.0, 0.0, 20.0, 20.0, Rgb::new(1, 2, 3));
+        shift_quads(
+            &mut vertices.vertices,
+            0,
+            [0.0, 0.0, 20.0, 20.0],
+            (0.0, 5.0),
+            true,
+        );
+        assert_eq!(bounds(&vertices, 0.0), [(10.0, 5.0, 20.0, 20.0)]);
+        // One that starts at the edge belongs to the next cell.
+        let mut vertices = Batch::default();
+        vertices.rect(20.0, 0.0, 10.0, 20.0, Rgb::new(1, 2, 3));
+        shift_quads(
+            &mut vertices.vertices,
+            0,
+            [0.0, 0.0, 20.0, 20.0],
+            (0.0, 5.0),
+            true,
+        );
+        assert_eq!(bounds(&vertices, 0.0), [(20.0, 0.0, 30.0, 20.0)]);
     }
 
     #[test]
