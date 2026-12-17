@@ -1642,6 +1642,10 @@ impl Screen {
                 row.cells().iter().for_each(&mut mark);
             }
         }
+        self.scroll_regions
+            .iter()
+            .flat_map(ScrollRegion::kept_cells)
+            .for_each(&mut mark);
         mark(&self.cursor.template);
         for saved in self.saved.iter().flatten() {
             mark(&saved.cursor.template);
@@ -1670,6 +1674,10 @@ impl Screen {
             }
             grid.history.cells_mut().for_each(remap);
         }
+        self.scroll_regions
+            .iter_mut()
+            .flat_map(ScrollRegion::kept_cells_mut)
+            .for_each(remap);
         remap(&mut self.cursor.template);
         for saved in self.saved.iter_mut().flatten() {
             remap(&mut saved.cursor.template);

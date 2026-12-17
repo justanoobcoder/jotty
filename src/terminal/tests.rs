@@ -3545,6 +3545,21 @@ fn pixel_scrolling_carries_whole_rows_and_keeps_the_rest() {
 }
 
 #[test]
+fn collecting_strings_keeps_the_links_of_lines_a_region_holds() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    // A link nothing refers to any more comes first, so that ids shift.
+    t.feed(b"\x1b[6;1H\x1b]8;;junk\x1b\\J\x1b]8;;\x1b\\\x1b[6;1Hz");
+    t.feed(b"\x1b[2;1H\x1b]8;;keep\x1b\\K\x1b]8;;\x1b\\");
+    // The line with the link scrolls out of the region and is kept.
+    osc2254(&mut t, "a=s:i=1:d=20");
+    t.screen_mut().collect_strings();
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(text_at(&t, 1, 0), "K");
+    assert_eq!(t.screen().link(extra(&t, 1, 0).link), Some("keep"));
+}
+
+#[test]
 fn pixel_scrolling_stops_at_the_bottom_and_the_top() {
     assert_eq!(scrolled_by_pixels(0, 7, -30, 20, 5), (0, 0));
     assert_eq!(scrolled_by_pixels(4, 10, 500, 20, 5), (5, 0));

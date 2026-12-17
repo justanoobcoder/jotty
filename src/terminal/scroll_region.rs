@@ -104,6 +104,16 @@ impl ScrollRegion {
         self.offset
     }
 
+    /// The cells of the lines kept on both sides.
+    pub(super) fn kept_cells(&self) -> impl Iterator<Item = &Cell> {
+        self.before.iter().chain(&self.after).flatten()
+    }
+
+    /// The cells of the lines kept on both sides, to change.
+    pub(super) fn kept_cells_mut(&mut self) -> impl Iterator<Item = &mut Cell> {
+        self.before.iter_mut().chain(&mut self.after).flatten()
+    }
+
     /// How many lines the region has: rows, or columns when horizontal.
     fn len(&self) -> usize {
         match self.orientation {
