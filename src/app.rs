@@ -3825,7 +3825,7 @@ impl TermWindow {
             let now = Instant::now();
             let view = self.view_pos();
             match &mut self.glide {
-                Some(glide) if glide.view == view => glide.extend(pixels, now),
+                Some(glide) if glide.follows(view, 0) => glide.extend(pixels, now),
                 glide => *glide = Some(Glide::new(pixels, view, now)),
             }
             // The frame that follows moves the view.
@@ -3833,11 +3833,16 @@ impl TermWindow {
         }
     }
 
-    /// The view's position in pixels from the bottom of the history.
-    fn view_pos(&self) -> i64 {
+    /// The view's position in pixels from the bottom of the history, and
+    /// from the oldest line kept, as [`Glide`] wants it.
+    fn view_pos(&self) -> (i64, i64) {
         let screen = self.term.screen();
-        screen.display_offset() as i64 * i64::from(self.renderer.cell().height)
-            + i64::from(screen.scroll_px())
+        let height = i64::from(self.renderer.cell().height);
+        let from_bottom = screen.display_offset() as i64 * height + i64::from(screen.scroll_px());
+        (
+            from_bottom,
+            screen.grid().scrolled as i64 * height - from_bottom,
+        )
     }
 
     /// Moves the view on in the wheel's smooth scroll, once per frame. It
@@ -3847,7 +3852,7 @@ impl TermWindow {
         let Some(mut glide) = self.glide.take() else {
             return;
         };
-        if self.view_pos() != glide.view
+        if !glide.follows(self.view_pos(), 0)
             || self.term.screen().is_alt_screen()
             || self.hints.is_some()
         {
@@ -3860,8 +3865,8 @@ impl TermWindow {
         self.dirty = true;
         let view = self.view_pos();
         // Short of where it should be: the end of the history.
-        if view == glide.view + delta && !done {
-            glide.view = view;
+        if glide.follows(view, delta) && !done {
+            glide.set_view(view);
             self.glide = Some(glide);
         }
     }

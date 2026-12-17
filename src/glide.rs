@@ -18,20 +18,33 @@ pub struct Glide {
     total: i64,
     sent: i64,
     start: Instant,
-    /// Where the view was left by the last step, in pixels from the bottom
-    /// of the history: a different position means something else moved it.
-    pub view: i64,
+    /// Where the view was left by the last step, as a position in pixels
+    /// from the bottom of the history and one counted from the oldest line
+    /// kept (which output arriving while scrolled back leaves alone). The
+    /// view matching neither means something else moved it.
+    view: (i64, i64),
 }
 
 impl Glide {
     /// A glide of `pixels` from the view at `view`.
-    pub fn new(pixels: i64, view: i64, now: Instant) -> Self {
+    pub fn new(pixels: i64, view: (i64, i64), now: Instant) -> Self {
         Self {
             total: pixels,
             sent: 0,
             start: now,
             view,
         }
+    }
+
+    /// Whether `view` is where the last step left the view, or where the
+    /// next one expects it after moving by `moved`.
+    pub fn follows(&self, view: (i64, i64), moved: i64) -> bool {
+        view.0 == self.view.0 + moved || view.1 == self.view.1 - moved
+    }
+
+    /// Records where a step left the view.
+    pub fn set_view(&mut self, view: (i64, i64)) {
+        self.view = view;
     }
 
     /// Adds `pixels` to the target, timing the rest from now.
@@ -71,9 +84,21 @@ mod tests {
     }
 
     #[test]
+    fn follows_the_view_by_either_position() {
+        let glide = Glide::new(10, (100, 500), Instant::now());
+        assert!(glide.follows((100, 500), 0));
+        // Output arrived: the position from the bottom grew, the other held.
+        assert!(glide.follows((148, 500), 0));
+        // At the bottom output changes nothing from the bottom.
+        assert!(glide.follows((100, 452), 0));
+        assert!(glide.follows((110, 490), 10));
+        assert!(!glide.follows((0, 0), 0));
+    }
+
+    #[test]
     fn steps_add_up_to_the_target() {
         let t0 = Instant::now();
-        let mut glide = Glide::new(48, 0, t0);
+        let mut glide = Glide::new(48, (0, 0), t0);
         let mut sum = 0;
         let mut last = 0;
         for t in (0..=130).step_by(8) {
@@ -92,7 +117,7 @@ mod tests {
     #[test]
     fn extending_keeps_moving_forward_and_never_overshoots() {
         let t0 = Instant::now();
-        let mut glide = Glide::new(48, 0, t0);
+        let mut glide = Glide::new(48, (0, 0), t0);
         let mut sum = glide.step(t0 + ms(40)).0;
         let before = sum;
         glide.extend(48, t0 + ms(40));
