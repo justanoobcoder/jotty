@@ -33,7 +33,8 @@ history and after any scroll by rows) next to `display_offset`, and
 images that far down, adds the line above the top row, and then cuts the
 grid's quads to its rectangle (adjusting texture coordinates), so both
 backends need nothing more and nothing spills into the padding. The
-hints and the vi-mode label are not shifted, the preedit is (`draw_preedit` adds
+hints, the vi-mode label, the search bar and the close dialog are not
+shifted, the preedit is (`draw_preedit` adds
 `scroll_px`; it is not cut to the grid). Mouse positions subtract the offset in `cell_at`, which also
 moves the cell by the offset of the scroll region it is in (`scroll_region::drawn_cell`).
 
@@ -53,8 +54,8 @@ placeholder images follow their cells. While the view is scrolled back or by
 pixels the regions are drawn unshifted: the cells and the edge line stay
 where they are and the offsets are ignored, as the rows of the view are
 history rows, not the region's. The rectangle moves with the lines it
-covers, and images that belong to a region are still cut to it. With no region this costs one
-emptiness check. Both backends need nothing more: the quads are final, and
+covers, and images that belong to a region are still cut to it and to the
+grid. With no region this costs one emptiness check. Both backends need nothing more: the quads are final, and
 the CPU backend's band fingerprints are taken from them.
 
 Images become quads too (mode 3), with the image's uid recorded in

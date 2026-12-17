@@ -88,8 +88,11 @@ nothing surprises you.
 - While the view is scrolled back, smooth scrolling regions are shown
   without their smooth offset (cells and images), until the view returns to
   the bottom.
-- In a smooth scrolling region that uses the scrollback, the vi mode cursor
-  and the search position may end up off by the rows the region moved.
+- When a smooth scrolling region that uses the scrollback scrolls, a vi mode
+  cursor or search position below the region moves by the rows the region
+  scrolled, instead of staying on its text. In regions that don't use the
+  scrollback, the vi mode cursor and the search position don't follow the
+  text the region moves.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
   querying jotty (DECRQSS). That query doesn't survive relays such as
