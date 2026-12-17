@@ -74,6 +74,14 @@ nothing surprises you.
   UTF-8 one, can't be reported, so those events are dropped.
   kitty's detailed mouse mode (`?5523`) is also supported, with the same
   tracking modes; its specification is still under review in kitty.
+- Smooth scrolling regions (OSC 2254, kitty's smooth scrolling protocol)
+  are supported, but the specification is still under review in kitty and
+  may change. A selection is cleared when a region moves cells under it,
+  instead of moving along. Images that reach out of a region's rectangle
+  when it is removed or drops its kept rows are deleted rather than cut,
+  images of a region that uses the scrollback follow the rows as when
+  scrolling the screen, and an image only moves with a region from its
+  first scroll after it was placed.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
   querying jotty (DECRQSS). That query doesn't survive relays such as

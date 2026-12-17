@@ -7,6 +7,7 @@ CHANGELOG
 
 - Scrolling the history with a touchpad moves smoothly instead of a whole line at a time
 - Programs can ask for kitty's detailed mouse events, with pixel positions, click counts, button state and smooth scrolling
+- Programs can scroll parts of the screen smoothly, by pixels, with kitty's smooth scrolling protocol
 
 ## 2.6.0
 
