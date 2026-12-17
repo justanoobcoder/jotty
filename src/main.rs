@@ -9,6 +9,7 @@ mod editor;
 mod emoji;
 mod file_marks;
 mod font;
+mod glide;
 mod hints;
 mod ime;
 mod input;
