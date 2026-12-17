@@ -2353,9 +2353,17 @@ impl Screen {
         let Some(&cell) = row.cells().get(col) else {
             return;
         };
-        if cell.flags.contains(Flags::WIDE_SPACER) && col > 0 {
+        // Only the other half of a character is blanked: a half left alone,
+        // for example by a scroll region, has nothing next to it to split.
+        if cell.flags.contains(Flags::WIDE_SPACER)
+            && col > 0
+            && row.cells()[col - 1].flags.contains(Flags::WIDE)
+        {
             *row.cell_mut(col - 1) = Cell::blank(&template);
-        } else if cell.flags.contains(Flags::WIDE) && col + 1 < cols {
+        } else if cell.flags.contains(Flags::WIDE)
+            && col + 1 < cols
+            && row.cells()[col + 1].flags.contains(Flags::WIDE_SPACER)
+        {
             *row.cell_mut(col + 1) = Cell::blank(&template);
         }
     }

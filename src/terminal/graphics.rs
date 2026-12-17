@@ -1196,6 +1196,15 @@ impl Graphics {
         }
     }
 
+    /// Deletes the placements whose top row is `line`.
+    pub fn clear_tops(&mut self, line: i64) {
+        let before = self.placements.len();
+        self.placements.retain(|p| p.is_virtual || p.line != line);
+        if self.placements.len() < before {
+            self.drop_unreachable();
+        }
+    }
+
     /// Moves every placement whose top row is at or below `from` by
     /// `delta` rows.
     pub fn shift(&mut self, from: i64, delta: i64) {

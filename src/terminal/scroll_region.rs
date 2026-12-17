@@ -139,7 +139,7 @@ impl ScrollRegion {
                 };
                 self.offset = m + n * unit;
                 self.position = (self.position + d).clamp(-MAX_POSITION, MAX_POSITION);
-                self.line += n;
+                self.line = self.line.saturating_add(n);
                 n
             }
             Target::To(to) => {
@@ -151,7 +151,7 @@ impl ScrollRegion {
                     std::cmp::Ordering::Equal if self.line >= ceil => ceil,
                     std::cmp::Ordering::Equal => floor,
                 };
-                let n = line - self.line;
+                let n = line.saturating_sub(self.line);
                 self.offset = line * unit - to;
                 self.position = to;
                 self.line = line;
@@ -336,12 +336,12 @@ fn feature_query(pairs: &[(u8, &[u8])], queried: &[u8]) -> Option<Command> {
     if matches!(action, b'd' | b's' | b'r' | b'q') {
         reply.push_str(":e=");
         reply.push(action as char);
-        for &(key, value) in pairs {
-            if supported(action, key)
-                && valid(key, value)
-                && !is_default(action, key, value)
-                && !reply.contains(&format!(":{}=", key as char))
-            {
+        for (i, &(key, value)) in pairs.iter().enumerate() {
+            // A key given twice takes its last value.
+            if pairs[i + 1..].iter().any(|&(k, _)| k == key) {
+                continue;
+            }
+            if supported(action, key) && valid(key, value) && !is_default(action, key, value) {
                 reply.push_str(&format!(
                     ":{}={}",
                     key as char,
@@ -638,11 +638,11 @@ impl Screen {
                 Some(n) if region.scrollback && last <= *rows.end() => {
                     // As if the region had scrolled by `n` rows.
                     let unit = i64::from(self.cell_size.1.max(1));
-                    region.pulled += n;
+                    region.pulled = (region.pulled + n).min(self.primary.max_history);
                     region.after.clear();
                     region.position =
                         (region.position + n as i64 * unit).clamp(-MAX_POSITION, MAX_POSITION);
-                    region.line += n as i64;
+                    region.line = region.line.saturating_add(n as i64);
                     region.offset = region.offset.max(0);
                     self.dirty = true;
                 }
@@ -701,11 +701,19 @@ impl Screen {
         let cols = self.cols;
         let rows = &mut self.grid_mut().rows;
         for row in rows.range_mut(rect.row..rect.row + rect.rows) {
-            if rect.col > 0 && row.cells()[rect.col].flags.contains(Flags::WIDE_SPACER) {
+            // Only whole characters: a half that is already alone, left by an
+            // earlier scroll, stays, and so does what is next to it.
+            if rect.col > 0
+                && row.cells()[rect.col].flags.contains(Flags::WIDE_SPACER)
+                && row.cells()[rect.col - 1].flags.contains(Flags::WIDE)
+            {
                 *row.cell_mut(rect.col - 1) = blank;
                 *row.cell_mut(rect.col) = blank;
             }
-            if last + 1 < cols && row.cells()[last].flags.contains(Flags::WIDE) {
+            if last + 1 < cols
+                && row.cells()[last].flags.contains(Flags::WIDE)
+                && row.cells()[last + 1].flags.contains(Flags::WIDE_SPACER)
+            {
                 *row.cell_mut(last) = blank;
                 *row.cell_mut(last + 1) = blank;
             }
@@ -716,23 +724,39 @@ impl Screen {
     /// its end when negative), and what is kept on its sides along.
     fn shift_region(&mut self, region: &mut ScrollRegion, n: i64) {
         let len = region.len();
-        // Past this, only blank lines move in.
-        let reach = len + region.capacity.max(region.pulled);
-        let mut remaining = n.unsigned_abs().min(reach as u64) as usize;
+        let up = n > 0;
+        if region.scrollback {
+            region.pulled = region.pulled.min(self.primary.history.len());
+        }
+        // The lines that can move in before only blank ones do.
+        let source = match (up, region.scrollback) {
+            (true, _) => region.after.len(),
+            (false, true) => region.pulled,
+            (false, false) => region.before.len(),
+        };
+        let reach = (len + source) as u64;
+        let mut remaining = n.unsigned_abs().min(reach) as usize;
         self.remove_crossing_wide_chars(region.rect);
         while remaining > 0 {
             let m = remaining.min(len);
             if region.scrollback {
-                self.shift_scrollback_region(region, m, n > 0);
+                self.shift_scrollback_region(region, m, up);
             } else {
-                self.shift_lines(region, m, n > 0);
+                self.shift_lines(region, m, up);
             }
             remaining -= m;
         }
-        if !region.scrollback {
+        if n.unsigned_abs() > reach {
+            // Everything that was kept passed through, and blank lines
+            // after it: nothing is left on either side.
+            region.before.clear();
+            region.after.clear();
+        }
+        if region.scrollback {
+            region.pulled = region.pulled.min(self.primary.history.len());
+        } else {
             let window = self.region_window(region);
-            let moved = n.signum() * n.unsigned_abs().min(reach as u64) as i64;
-            self.graphics_mut().scroll_region(region.id, &window, moved);
+            self.graphics_mut().scroll_region(region.id, &window, n);
         }
         self.scroll_region_moves += 1;
         self.last_printed = None;
@@ -787,7 +811,7 @@ impl Screen {
             self.scroll_bottom = bottom;
             self.scroll_up(m);
             (self.scroll_top, self.scroll_bottom) = (top_margin, bottom_margin);
-            region.pulled += m;
+            region.pulled = (region.pulled + m).min(self.primary.max_history);
             for i in 0..m {
                 if let Some(line) = region.after.pop_front() {
                     self.write_line(region, len - m + i, &line);
@@ -799,6 +823,10 @@ impl Screen {
         for _ in 0..m {
             if region.pulled > 0 {
                 let line = self.top_line();
+                // The row at the bottom of the region leaves it, with its images.
+                let leaving = line + bottom as i64;
+                // `pulled` is at most the history's rows.
+                self.graphics_mut().clear_tops(leaving);
                 if self.grid_mut().scroll_down_from_history(bottom, &template) {
                     region.pulled -= 1;
                     self.graphics_mut().shift(line + bottom as i64 + 1, -1);

@@ -3744,10 +3744,10 @@ fn scrolling_by_many_rows_moves_them_all() {
     // More than the region: everything moves in blank.
     osc2254(&mut t, "a=s:i=1:d=1000");
     assert_eq!(lines(&t), ["A", "", "", "", "", "F"]);
-    assert_eq!(region_state(&mut t, 1), "i=1:P=1045:r=15:b=2:f=0");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=1045:r=15:b=0:f=0");
     osc2254(&mut t, "a=s:i=1:d=-1000");
     assert_eq!(lines(&t), ["A", "", "", "", "", "F"]);
-    assert_eq!(region_state(&mut t, 1), "i=1:P=45:r=-5:b=0:f=2");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=45:r=-5:b=0:f=0");
 }
 
 #[test]
@@ -4183,4 +4183,91 @@ fn the_cell_under_the_pointer_of_a_horizontal_region() {
         drawn_cell(regions, (2, 1), (22.0, 25.0), (10.0, 20.0)),
         (2, 1)
     );
+}
+
+#[test]
+fn scrolling_a_scrollback_region_by_huge_amounts_costs_little() {
+    let mut t = lettered(6, 4);
+    osc2254(&mut t, "a=d:i=1:k=2");
+    let start = Instant::now();
+    for _ in 0..40 {
+        osc2254(&mut t, "a=s:i=1:d=1099511627776");
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(t.screen().grid().history.len() <= 100);
+    let state = region_state(&mut t, 1);
+    let kept: usize = state
+        .split(':')
+        .find_map(|kv| kv.strip_prefix("b="))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(kept <= t.screen().grid().history.len(), "{state}");
+    for _ in 0..40 {
+        osc2254(&mut t, "a=s:i=1:d=-1099511627776");
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn scrolling_past_everything_kept_leaves_nothing_kept() {
+    let mut t = lettered(5, 5);
+    osc2254(&mut t, "a=d:i=1:y=2:h=3:k=1");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=20:r=0:b=1:f=0");
+    osc2254(&mut t, "a=s:i=1:d=-1000");
+    assert_eq!(lines(&t), ["A", "", "", "", "E"]);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=-980:r=0:b=0:f=0");
+    // And the other way.
+    osc2254(&mut t, "a=s:i=1:d=2000");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=1020:r=0:b=0:f=0");
+}
+
+#[test]
+fn halves_of_wide_characters_left_by_a_scroll_do_not_erase_their_neighbors() {
+    let mut t = Terminal::new(10, 1, 100);
+    t.feed("a|\u{65e5}xy".as_bytes());
+    osc2254(&mut t, "a=d:i=1:o=h:x=3:w=4:y=1:h=1");
+    // The character moves left, leaving its second half at the edge.
+    osc2254(&mut t, "a=s:i=1:d=10");
+    assert!(cell(&t, 0, 2).flags.contains(Flags::WIDE_SPACER));
+    // Scrolling again, or printing over the half, leaves the border.
+    osc2254(&mut t, "a=s:i=1:d=10");
+    assert_eq!(cell(&t, 0, 1).c, '|');
+    t.feed(b"\x1b[1;4Hz");
+    assert_eq!(cell(&t, 0, 1).c, '|');
+    osc2254(&mut t, "a=s:i=1:d=-10");
+    t.feed(b"\x1b[1;3Hq");
+    assert_eq!(cell(&t, 0, 1).c, '|');
+}
+
+#[test]
+fn pulling_a_row_back_removes_the_images_that_leave_the_region() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+    osc2254(&mut t, "a=d:i=1:h=3:k=1");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\");
+    assert_eq!(t.screen().graphics().placements().len(), 1);
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert!(t.screen().graphics().placements().is_empty());
+}
+
+#[test]
+fn a_feature_query_echoes_the_last_of_a_key_given_twice() {
+    let mut t = term(10, 3);
+    assert_eq!(
+        reply_to(&mut t, "a=q:e=d:k=2:k=3"),
+        "\x1b]2254;a=q:e=d:k=3\x1b\\"
+    );
+}
+
+#[test]
+fn positions_and_lines_saturate() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4:P=2147483640");
+    for _ in 0..4 {
+        osc2254(&mut t, "a=s:i=1:d=1099511627776");
+    }
+    assert!(region_state(&mut t, 1).contains("P=2147483647"));
 }
