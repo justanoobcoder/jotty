@@ -2634,6 +2634,7 @@ impl TermWindow {
     }
 
     fn scroll_to_bottom(&mut self) {
+        self.glide = None;
         if self.term.screen().is_scrolled() {
             self.term.screen_mut().reset_display();
             self.request_redraw();
