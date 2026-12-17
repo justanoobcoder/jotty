@@ -996,6 +996,7 @@ fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
     // How far down the view has moved the lines the regions cover.
     let down = screen.display_offset() as f32 * ch + frame.scroll_px as f32;
     let (ox, oy) = (frame.origin.0 as f32, frame.origin.1 as f32 + down);
+    let grid_bottom = frame.origin.1 as f32 + screen.rows() as f32 * ch;
     screen
         .scroll_regions()
         .iter()
@@ -1011,7 +1012,8 @@ fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
                     left,
                     top,
                     left + rect.cols as f32 * cw,
-                    top + rect.rows as f32 * ch,
+                    // Scrolled, the rectangle may reach below the grid.
+                    (top + rect.rows as f32 * ch).min(grid_bottom),
                 ],
                 d: match (scrolled, horizontal) {
                     (true, _) => (0.0, 0.0),
@@ -2550,6 +2552,27 @@ mod tests {
         // The view moves down a row with the rectangle, now rows 3 to 5.
         term.screen_mut().scroll_display(1);
         assert_eq!(image(&term), [(0.0, 40.0, 10.0, 60.0)]);
+    }
+
+    #[test]
+    fn images_of_a_region_are_cut_to_the_grid_while_the_view_is_scrolled() {
+        let mut term = Terminal::new(4, 6, 10);
+        term.feed(b"\x1b[?25l\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[4;1H");
+        term.feed(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=3;AAAA\x1b\\\x1b[1;1H");
+        // The region covers rows 4 to 6 and the image all of them, moved up
+        // a line by the scroll.
+        term.feed(b"\x1b]2254;a=d:i=1:x=1:w=2:y=4:h=3\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        term.screen_mut().scroll_display(2);
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        let [(_, _, _, bottom)] = bounds(&batch, 3.0)[..] else {
+            panic!("expected one image quad");
+        };
+        assert!(bottom <= 120.0, "{bottom} is below the grid");
     }
 
     #[test]
