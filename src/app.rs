@@ -3835,7 +3835,7 @@ impl TermWindow {
     }
 
     /// The view's position in pixels from the bottom of the history, and
-    /// from the oldest line kept, as [`Glide`] wants it.
+    /// from the first line ever scrolled off, as [`Glide`] wants it.
     fn view_pos(&self) -> (i64, i64) {
         let screen = self.term.screen();
         let height = i64::from(self.renderer.cell().height);

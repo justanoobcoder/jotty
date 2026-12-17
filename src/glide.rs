@@ -19,8 +19,8 @@ pub struct Glide {
     sent: i64,
     start: Instant,
     /// Where the view was left by the last step, as a position in pixels
-    /// from the bottom of the history and one counted from the oldest line
-    /// kept (which output arriving while scrolled back leaves alone). The
+    /// from the bottom of the history and one counted from the first line ever
+    /// scrolled off (which output arriving while scrolled back leaves alone). The
     /// view matching neither means something else moved it.
     view: (i64, i64),
 }
