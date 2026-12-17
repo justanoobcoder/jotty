@@ -1,0 +1,862 @@
+//! kitty's smooth scrolling protocol, OSC 2254: `OSC 2254 ; key=value:key=value
+//! ST`. A program designates rectangles of the screen as scroll regions and
+//! scrolls them by pixels. The terminal moves the cells of a region by whole
+//! rows (columns) and tells the renderer how far to shift the drawing, the
+//! rest of a row; the rows that moved out stay in the region, up to its
+//! capacity, and come back when they move in again. See
+//! <https://sw.kovidgoyal.net/kitty/smooth-scrolling-protocol/>.
+//!
+//! The renderer draws a region's rectangle shifted by [`ScrollRegion::offset`]
+//! pixels (down or right when positive), clipped to the rectangle, plus the
+//! partially visible row at its edge from [`Screen::scroll_region_edge`]
+//! (above the rectangle for a positive offset, below it for a negative one).
+//! While the view is scrolled back into the history, or by pixels, the regions
+//! are drawn unshifted, as their rectangles are in screen coordinates. Images
+//! with [`Placement::region`](super::graphics::Placement::region) set move with that region and are clipped to its
+//! rectangle.
+
+use std::collections::VecDeque;
+use std::ops::RangeInclusive;
+
+use super::Screen;
+use super::graphics::RegionWindow;
+use super::grid::{Cell, Flags};
+
+/// How many regions can be defined at a time.
+pub const MAX_REGIONS: usize = 4;
+/// The range of positions (`P`).
+const MAX_POSITION: i64 = 2_147_483_647;
+/// Scrolling by more pixels than this is the same as scrolling by this.
+const MAX_SCROLL: i64 = 1 << 40;
+
+/// A rectangle of the screen, in cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub col: usize,
+    pub row: usize,
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Rect {
+    fn intersects(&self, other: &Rect) -> bool {
+        self.col < other.col + other.cols
+            && other.col < self.col + self.cols
+            && self.row < other.row + other.rows
+            && other.row < self.row + self.rows
+    }
+}
+
+/// The direction a region scrolls in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Orientation {
+    Vertical,
+    Horizontal,
+}
+
+/// One smooth scroll region: its rectangle, how far it is scrolled and the
+/// rows kept on its sides. A line is a row of the rectangle, or a column
+/// for a horizontal region.
+#[derive(Debug, Clone)]
+pub struct ScrollRegion {
+    id: u32,
+    rect: Rect,
+    orientation: Orientation,
+    /// How many lines are kept on each side, at most the region's lines.
+    capacity: usize,
+    /// The rows that leave at the top go into the scrollback.
+    scrollback: bool,
+    /// The position in pixels, `p` in the protocol.
+    position: i64,
+    /// The row of the content in the first line of the rectangle, `s`.
+    line: i64,
+    /// The offset in pixels, less than a cell.
+    offset: i64,
+    /// Lines kept before the rectangle, the nearest last.
+    before: VecDeque<Vec<Cell>>,
+    /// Lines kept after the rectangle, the nearest first.
+    after: VecDeque<Vec<Cell>>,
+    /// Rows in the scrollback that came from the region (scrollback
+    /// regions keep nothing in `before`).
+    pulled: usize,
+}
+
+impl ScrollRegion {
+    #[must_use]
+    pub fn id(&self) -> u32 {
+        self.id
+    }
+
+    #[must_use]
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
+    #[must_use]
+    pub fn orientation(&self) -> Orientation {
+        self.orientation
+    }
+
+    /// How far the cells are drawn from their place, in pixels: down (right)
+    /// when positive, up (left) when negative. Less than a cell.
+    #[must_use]
+    pub fn offset(&self) -> i64 {
+        self.offset
+    }
+
+    /// How many lines the region has: rows, or columns when horizontal.
+    fn len(&self) -> usize {
+        match self.orientation {
+            Orientation::Vertical => self.rect.rows,
+            Orientation::Horizontal => self.rect.cols,
+        }
+    }
+
+    /// How many cells a line has.
+    fn line_width(&self) -> usize {
+        match self.orientation {
+            Orientation::Vertical => self.rect.cols,
+            Orientation::Horizontal => self.rect.rows,
+        }
+    }
+
+    fn horizontal(&self) -> bool {
+        self.orientation == Orientation::Horizontal
+    }
+
+    /// Scrolls by `target`, with cells `unit` pixels wide (high). Returns
+    /// by how many lines the cells move towards the start.
+    fn advance(&mut self, target: Target, unit: i64) -> i64 {
+        match target {
+            Target::By(d) => {
+                let m = self.offset - d;
+                let n = if d > 0 && m < 0 {
+                    (-m + unit - 1) / unit
+                } else if d < 0 && m > 0 {
+                    -((m + unit - 1) / unit)
+                } else {
+                    0
+                };
+                self.offset = m + n * unit;
+                self.position = (self.position + d).clamp(-MAX_POSITION, MAX_POSITION);
+                self.line = self.line.saturating_add(n);
+                n
+            }
+            Target::To(to) => {
+                let ceil = -(-to).div_euclid(unit);
+                let floor = to.div_euclid(unit);
+                let line = match to.cmp(&self.position) {
+                    std::cmp::Ordering::Greater => ceil,
+                    std::cmp::Ordering::Less => floor,
+                    std::cmp::Ordering::Equal if self.line >= ceil => ceil,
+                    std::cmp::Ordering::Equal => floor,
+                };
+                let n = line.saturating_sub(self.line);
+                self.offset = line * unit - to;
+                self.position = to;
+                self.line = line;
+                n
+            }
+        }
+    }
+}
+
+/// What a complete OSC 2254 sequence asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Define(Definition),
+    Scroll {
+        id: u32,
+        target: Target,
+    },
+    /// Remove the region with this id, or all.
+    Remove(Option<u32>),
+    Query(Query),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Definition {
+    id: u32,
+    /// Zero based.
+    col: usize,
+    row: usize,
+    /// Zero reaches the edge of the screen.
+    cols: usize,
+    rows: usize,
+    orientation: Orientation,
+    capacity: usize,
+    private: bool,
+    position: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    By(i64),
+    To(i64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Query {
+    /// Asks for the support and the maximum number of regions.
+    Support,
+    Region(u32),
+    /// The reply to a feature query, which needs nothing from the state.
+    Features(String),
+}
+
+/// An integer: digits with an optional minus sign.
+fn int(value: &[u8]) -> Option<i64> {
+    let digits = value.strip_prefix(b"-").unwrap_or(value);
+    if digits.is_empty() || digits.len() > 18 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(value).ok()?.parse().ok()
+}
+
+/// Whether `value` is valid for `key`.
+fn valid(key: u8, value: &[u8]) -> bool {
+    match key {
+        b'a' => matches!(value, [b'd' | b's' | b'r' | b'q']),
+        b'i' => int(value).is_some_and(|n| (1..=i64::from(u32::MAX)).contains(&n)),
+        b'x' | b'y' | b'k' => int(value).is_some_and(|n| n >= 1),
+        b'w' | b'h' => int(value).is_some_and(|n| n >= 0),
+        b'o' => matches!(value, [b'v' | b'h']),
+        b'p' => matches!(value, [b'0' | b'1']),
+        b'd' => int(value).is_some(),
+        b'P' => int(value).is_some_and(|n| n.abs() <= MAX_POSITION),
+        b'e' => matches!(value, [c] if c.is_ascii_alphabetic()),
+        _ => false,
+    }
+}
+
+/// Whether the terminal supports `key` with `value` for `action`, which
+/// is already known to be valid.
+fn supported(action: u8, key: u8) -> bool {
+    match action {
+        b'd' => matches!(key, b'x' | b'y' | b'w' | b'h' | b'o' | b'k' | b'p' | b'P'),
+        b's' => matches!(key, b'd' | b'P'),
+        _ => false,
+    }
+}
+
+/// Whether `value` is the default of `key` for `action`.
+fn is_default(action: u8, key: u8, value: &[u8]) -> bool {
+    match key {
+        b'x' | b'y' | b'k' => int(value) == Some(1),
+        b'w' | b'h' | b'd' => int(value) == Some(0),
+        b'o' => value == b"v",
+        b'p' => value == b"0",
+        b'P' => action == b'd' && int(value) == Some(0),
+        _ => false,
+    }
+}
+
+/// Splits `key=value:key=value` into pairs, if every part is one.
+fn pairs(params: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    params
+        .split(|&b| b == b':')
+        .map(|part| match part {
+            [key, b'=', value @ ..] => Some((*key, value)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Reads an OSC 2254 command. Malformed ones, with an unknown key or an
+/// invalid value, are `None`.
+fn parse(params: &[u8]) -> Option<Command> {
+    let pairs = pairs(params)?;
+    // A key given twice takes its last value.
+    let get = |key: u8| pairs.iter().rev().find(|(k, _)| *k == key).map(|&(_, v)| v);
+    let action = match get(b'a')? {
+        [a] => *a,
+        _ => return None,
+    };
+    if action == b'q'
+        && let Some(queried) = get(b'e')
+    {
+        return feature_query(&pairs, queried);
+    }
+    for &(key, value) in &pairs {
+        let ok = if key == b'i' && action == b'q' {
+            int(value).is_some_and(|n| (0..=i64::from(u32::MAX)).contains(&n))
+        } else {
+            valid(key, value)
+        };
+        if !ok {
+            return None;
+        }
+    }
+    let number = |key: u8, default: i64| get(key).and_then(int).unwrap_or(default);
+    let id = get(b'i').and_then(int).map(|n| n as u32);
+    match action {
+        b'd' => {
+            let orientation = if get(b'o') == Some(b"h") {
+                Orientation::Horizontal
+            } else {
+                Orientation::Vertical
+            };
+            Some(Command::Define(Definition {
+                id: id?,
+                col: number(b'x', 1) as usize - 1,
+                row: number(b'y', 1) as usize - 1,
+                cols: number(b'w', 0) as usize,
+                rows: number(b'h', 0) as usize,
+                orientation,
+                capacity: number(b'k', 1) as usize,
+                private: get(b'p') == Some(b"1"),
+                position: number(b'P', 0),
+            }))
+        }
+        b's' => {
+            let target = match get(b'P').and_then(int) {
+                Some(position) => Target::To(position),
+                None => Target::By(number(b'd', 0).clamp(-MAX_SCROLL, MAX_SCROLL)),
+            };
+            Some(Command::Scroll { id: id?, target })
+        }
+        b'r' => Some(Command::Remove(id)),
+        _ => Some(Command::Query(match id {
+            Some(id) if id > 0 => Query::Region(id),
+            _ => Query::Support,
+        })),
+    }
+}
+
+/// The reply to a feature query for `queried`: `e` if the action is
+/// supported, then each key of the query with a supported non-default value.
+fn feature_query(pairs: &[(u8, &[u8])], queried: &[u8]) -> Option<Command> {
+    let [action] = *queried else {
+        return None;
+    };
+    if !valid(b'e', queried) {
+        return None;
+    }
+    let mut reply = String::from("a=q");
+    if matches!(action, b'd' | b's' | b'r' | b'q') {
+        reply.push_str(":e=");
+        reply.push(action as char);
+        for (i, &(key, value)) in pairs.iter().enumerate() {
+            // A key given twice takes its last value.
+            if pairs[i + 1..].iter().any(|&(k, _)| k == key) {
+                continue;
+            }
+            if supported(action, key) && valid(key, value) && !is_default(action, key, value) {
+                reply.push_str(&format!(
+                    ":{}={}",
+                    key as char,
+                    String::from_utf8_lossy(value)
+                ));
+            }
+        }
+    }
+    Some(Command::Query(Query::Features(reply)))
+}
+
+/// The cell drawn under the pointer, which is in `cell` unshifted, at
+/// pixel `(x, y)` of the grid, for cells of `size` pixels. In a region the
+/// cells are drawn moved by its offset; at the partially visible line at
+/// its edge the cell is the one at the edge of the rectangle.
+#[must_use]
+pub fn drawn_cell(
+    regions: &[ScrollRegion],
+    cell: (usize, usize),
+    (x, y): (f64, f64),
+    size: (f64, f64),
+) -> (usize, usize) {
+    let (col, row) = cell;
+    let Some(region) = regions.iter().find(|r| {
+        let rect = r.rect;
+        (rect.col..rect.col + rect.cols).contains(&col)
+            && (rect.row..rect.row + rect.rows).contains(&row)
+    }) else {
+        return cell;
+    };
+    let rect = region.rect;
+    let offset = region.offset as f64;
+    let clamp = |at: f64, first: usize, count: usize| {
+        (at.floor().max(first as f64) as usize).min(first + count - 1)
+    };
+    match region.orientation {
+        Orientation::Vertical => (col, clamp((y - offset) / size.1, rect.row, rect.rows)),
+        Orientation::Horizontal => (clamp((x - offset) / size.0, rect.col, rect.cols), row),
+    }
+}
+
+impl Screen {
+    /// Handles `OSC 2254 ; params ST`.
+    pub(super) fn scroll_region_osc(&mut self, params: &[u8], bell_terminated: bool) {
+        match parse(params) {
+            Some(Command::Define(definition)) => self.define_scroll_region(definition),
+            Some(Command::Scroll { id, target }) => self.scroll_region(id, target),
+            Some(Command::Remove(Some(id))) => {
+                if let Some(index) = self.scroll_region_index(id) {
+                    self.drop_scroll_region(index);
+                }
+            }
+            Some(Command::Remove(None)) => self.remove_scroll_regions(),
+            Some(Command::Query(query)) => {
+                let body = match query {
+                    Query::Support => format!("a=q:n={MAX_REGIONS}"),
+                    Query::Region(id) => self.scroll_region_report(id),
+                    Query::Features(reply) => reply,
+                };
+                let end = if bell_terminated { "\x07" } else { "\x1b\\" };
+                let reply = format!("\x1b]2254;{body}{end}");
+                self.responses.extend_from_slice(reply.as_bytes());
+            }
+            None => {}
+        }
+    }
+
+    /// The reply to a query for region `id`.
+    fn scroll_region_report(&self, id: u32) -> String {
+        let Some(region) = self.scroll_regions.iter().find(|r| r.id == id) else {
+            return format!("a=q:i={id}");
+        };
+        let before = if region.scrollback {
+            region.pulled.min(self.grid().history.len())
+        } else {
+            region.before.len()
+        };
+        format!(
+            "a=q:i={id}:P={}:r={}:b={before}:f={}",
+            region.position,
+            region.offset,
+            region.after.len()
+        )
+    }
+
+    /// The regions, in the order they were defined. See the module
+    /// documentation for how to draw them.
+    #[must_use]
+    pub fn scroll_regions(&self) -> &[ScrollRegion] {
+        &self.scroll_regions
+    }
+
+    /// The cells of the partially visible line at the edge of `region`: the
+    /// kept line before the rectangle when its offset is positive, the one
+    /// after it when negative. `None` when there is none, which is blank.
+    /// A row from the scrollback may have fewer cells than the width: the
+    /// missing ones are blank. A line is a row of the rectangle's width, or
+    /// a column of its height for a horizontal region.
+    #[must_use]
+    pub fn scroll_region_edge<'a>(&'a self, region: &'a ScrollRegion) -> Option<&'a [Cell]> {
+        if region.offset > 0 {
+            if region.scrollback {
+                if region.pulled == 0 {
+                    return None;
+                }
+                return self
+                    .grid()
+                    .history
+                    .iter()
+                    .next_back()
+                    .map(|row| row.cells());
+            }
+            region.before.back().map(Vec::as_slice)
+        } else if region.offset < 0 {
+            region.after.front().map(Vec::as_slice)
+        } else {
+            None
+        }
+    }
+
+    /// How many times a region moved cells, which the selection doesn't
+    /// follow.
+    #[must_use]
+    pub fn scroll_region_moves(&self) -> u64 {
+        self.scroll_region_moves
+    }
+
+    /// Removes all regions, as the end of the font size and the screen
+    /// size, which their offsets depend on, does.
+    pub fn remove_scroll_regions(&mut self) {
+        while !self.scroll_regions.is_empty() {
+            self.drop_scroll_region(self.scroll_regions.len() - 1);
+        }
+    }
+
+    fn scroll_region_index(&self, id: u32) -> Option<usize> {
+        self.scroll_regions.iter().position(|r| r.id == id)
+    }
+
+    /// The size of a cell along the direction `region` scrolls in.
+    fn scroll_unit(&self, orientation: Orientation) -> i64 {
+        let size = match orientation {
+            Orientation::Vertical => self.cell_size.1,
+            Orientation::Horizontal => self.cell_size.0,
+        };
+        i64::from(size.max(1))
+    }
+
+    fn define_scroll_region(&mut self, d: Definition) {
+        let unit = self.scroll_unit(d.orientation);
+        if d.position % unit != 0 || d.col >= self.cols || d.row >= self.rows {
+            return;
+        }
+        let cols = if d.cols == 0 {
+            self.cols - d.col
+        } else {
+            d.cols
+        };
+        let rows = if d.rows == 0 {
+            self.rows - d.row
+        } else {
+            d.rows
+        };
+        if cols > self.cols - d.col || rows > self.rows - d.row {
+            return;
+        }
+        let rect = Rect {
+            col: d.col,
+            row: d.row,
+            cols,
+            rows,
+        };
+        let existing = self.scroll_region_index(d.id);
+        if existing.is_none() && self.scroll_regions.len() >= MAX_REGIONS {
+            return;
+        }
+        if self
+            .scroll_regions
+            .iter()
+            .any(|r| r.id != d.id && r.rect.intersects(&rect))
+        {
+            return;
+        }
+        if let Some(index) = existing {
+            self.drop_scroll_region(index);
+        }
+        let horizontal = d.orientation == Orientation::Horizontal;
+        let len = if horizontal { cols } else { rows };
+        let scrollback = !horizontal
+            && !self.alt_active
+            && !d.private
+            && (rect.col, rect.row, rect.cols) == (0, 0, self.cols);
+        self.scroll_regions.push(ScrollRegion {
+            id: d.id,
+            rect,
+            orientation: d.orientation,
+            capacity: d.capacity.min(len),
+            scrollback,
+            position: d.position,
+            line: d.position / unit,
+            offset: 0,
+            before: VecDeque::new(),
+            after: VecDeque::new(),
+            pulled: 0,
+        });
+        self.dirty = true;
+    }
+
+    fn scroll_region(&mut self, id: u32, target: Target) {
+        let Some(index) = self.scroll_region_index(id) else {
+            return;
+        };
+        let unit = self.scroll_unit(self.scroll_regions[index].orientation);
+        let n = self.scroll_regions[index].advance(target, unit);
+        if n != 0 {
+            let mut region = self.scroll_regions.remove(index);
+            self.shift_region(&mut region, n);
+            self.scroll_regions.insert(index, region);
+        }
+        self.dirty = true;
+    }
+
+    /// The rectangle of `region` for moving images.
+    fn region_window(&self, region: &ScrollRegion) -> RegionWindow {
+        let line = self.top_line();
+        let r = region.rect;
+        let (along, across) = if region.horizontal() {
+            (
+                (r.col as i64)..((r.col + r.cols) as i64),
+                (line + r.row as i64)..(line + (r.row + r.rows) as i64),
+            )
+        } else {
+            (
+                (line + r.row as i64)..(line + (r.row + r.rows) as i64),
+                (r.col as i64)..((r.col + r.cols) as i64),
+            )
+        };
+        let kept = along.start - region.before.len() as i64..along.end + region.after.len() as i64;
+        RegionWindow {
+            horizontal: region.horizontal(),
+            along,
+            across,
+            kept,
+        }
+    }
+
+    /// Frees the images that moved with `region` from it.
+    fn release_region_images(&mut self, region: &ScrollRegion) {
+        if self.graphics().placements().is_empty() {
+            return;
+        }
+        let window = self.region_window(region);
+        self.graphics_mut().release_region(region.id, &window);
+    }
+
+    /// Removes region `index`: its kept lines are gone and it is drawn
+    /// unshifted.
+    fn drop_scroll_region(&mut self, index: usize) {
+        let region = self.scroll_regions.remove(index);
+        self.release_region_images(&region);
+        self.dirty = true;
+    }
+
+    /// Discards the lines kept on the sides of region `index` and draws it
+    /// unshifted, leaving its position as it is.
+    fn discard_scroll_region(&mut self, index: usize) {
+        let mut region = self.scroll_regions.remove(index);
+        self.release_region_images(&region);
+        region.before.clear();
+        region.after.clear();
+        region.pulled = 0;
+        region.offset = 0;
+        self.scroll_regions.insert(index, region);
+        self.dirty = true;
+    }
+
+    /// The lines of the screen in `rows` are scrolled or have lines
+    /// inserted or deleted, or the whole screen is erased: regions that
+    /// intersect them discard what they kept. With `into_history`, the
+    /// lines scroll `n` rows off the top of the screen, into the
+    /// scrollback, which regions at the top take along as rows of their own.
+    pub(super) fn scroll_regions_moved(
+        &mut self,
+        rows: RangeInclusive<usize>,
+        into_history: Option<usize>,
+    ) {
+        for index in (0..self.scroll_regions.len()).rev() {
+            let region = &mut self.scroll_regions[index];
+            let (first, last) = (region.rect.row, region.rect.row + region.rect.rows - 1);
+            if last < *rows.start() || first > *rows.end() {
+                continue;
+            }
+            match into_history {
+                Some(n) if region.scrollback && last <= *rows.end() => {
+                    // As if the region had scrolled by `n` rows.
+                    let unit = i64::from(self.cell_size.1.max(1));
+                    region.pulled = (region.pulled + n).min(self.primary.max_history);
+                    region.after.clear();
+                    region.position =
+                        (region.position + n as i64 * unit).clamp(-MAX_POSITION, MAX_POSITION);
+                    region.line = region.line.saturating_add(n as i64);
+                    region.offset = region.offset.max(0);
+                    self.dirty = true;
+                }
+                _ => self.discard_scroll_region(index),
+            }
+        }
+    }
+
+    /// Characters are inserted or deleted in `row`: horizontal regions in
+    /// it discard what they kept.
+    pub(super) fn scroll_regions_edited(&mut self, row: usize) {
+        for index in (0..self.scroll_regions.len()).rev() {
+            let region = &self.scroll_regions[index];
+            if region.horizontal()
+                && (region.rect.row..region.rect.row + region.rect.rows).contains(&row)
+            {
+                self.discard_scroll_region(index);
+            }
+        }
+    }
+
+    // ---- Moving cells ---------------------------------------------------
+
+    /// Line `i` of `region`.
+    fn read_line(&self, region: &ScrollRegion, i: usize) -> Vec<Cell> {
+        let r = region.rect;
+        let rows = &self.grid().rows;
+        match region.orientation {
+            Orientation::Vertical => rows[r.row + i].cells()[r.col..r.col + r.cols].to_vec(),
+            Orientation::Horizontal => (r.row..r.row + r.rows)
+                .map(|row| rows[row].cells()[r.col + i])
+                .collect(),
+        }
+    }
+
+    fn write_line(&mut self, region: &ScrollRegion, i: usize, cells: &[Cell]) {
+        let r = region.rect;
+        let rows = &mut self.grid_mut().rows;
+        match region.orientation {
+            Orientation::Vertical => rows[r.row + i]
+                .cells_in(r.col..r.col + r.cols)
+                .copy_from_slice(cells),
+            Orientation::Horizontal => {
+                for (cell, row) in cells.iter().zip(r.row..r.row + r.rows) {
+                    *rows[row].cell_mut(r.col + i) = *cell;
+                }
+            }
+        }
+    }
+
+    /// Blanks the wide characters that cross the left and right edges of
+    /// `rect`, which moving its cells would tear apart.
+    fn remove_crossing_wide_chars(&mut self, rect: Rect) {
+        let blank = Cell::blank(&self.cursor.template);
+        let last = rect.col + rect.cols - 1;
+        let cols = self.cols;
+        let rows = &mut self.grid_mut().rows;
+        for row in rows.range_mut(rect.row..rect.row + rect.rows) {
+            // Only whole characters: a half that is already alone, left by an
+            // earlier scroll, stays, and so does what is next to it.
+            if rect.col > 0
+                && row.cells()[rect.col].flags.contains(Flags::WIDE_SPACER)
+                && row.cells()[rect.col - 1].flags.contains(Flags::WIDE)
+            {
+                *row.cell_mut(rect.col - 1) = blank;
+                *row.cell_mut(rect.col) = blank;
+            }
+            if last + 1 < cols
+                && row.cells()[last].flags.contains(Flags::WIDE)
+                && row.cells()[last + 1].flags.contains(Flags::WIDE_SPACER)
+            {
+                *row.cell_mut(last) = blank;
+                *row.cell_mut(last + 1) = blank;
+            }
+        }
+    }
+
+    /// Moves the cells of `region` by `n` lines towards its start (towards
+    /// its end when negative), and what is kept on its sides along.
+    fn shift_region(&mut self, region: &mut ScrollRegion, n: i64) {
+        let len = region.len();
+        let up = n > 0;
+        if region.scrollback {
+            region.pulled = region.pulled.min(self.primary.history.len());
+        }
+        // The lines that can move in before only blank ones do.
+        let source = match (up, region.scrollback) {
+            (true, _) => region.after.len(),
+            (false, true) => region.pulled,
+            (false, false) => region.before.len(),
+        };
+        // The lines that move out go to the other side, which keeps the
+        // last ones up to its capacity (a scrollback takes all of its).
+        let receiving = if up && region.scrollback {
+            0
+        } else {
+            region.capacity
+        };
+        let reach = (len + source + receiving) as u64;
+        let mut remaining = n.unsigned_abs().min(reach) as usize;
+        self.remove_crossing_wide_chars(region.rect);
+        while remaining > 0 {
+            let m = remaining.min(len);
+            if region.scrollback {
+                self.shift_scrollback_region(region, m, up);
+            } else {
+                self.shift_lines(region, m, up);
+            }
+            remaining -= m;
+        }
+        if n.unsigned_abs() > reach {
+            // Everything that was kept passed through, and blank lines
+            // after it, more than the other side keeps: nothing is left on
+            // either side.
+            region.before.clear();
+            region.after.clear();
+        }
+        if region.scrollback {
+            region.pulled = region.pulled.min(self.primary.history.len());
+        } else {
+            let window = self.region_window(region);
+            // Images can be taller than the window, so they move the whole
+            // way; the bound only keeps line arithmetic from overflowing.
+            const FAR: i64 = 1 << 42;
+            self.graphics_mut()
+                .scroll_region(region.id, &window, n.clamp(-FAR, FAR));
+        }
+        self.scroll_region_moves += 1;
+        self.last_printed = None;
+        self.cluster_start = None;
+        self.dirty = true;
+    }
+
+    /// Moves the lines of `region` by `m`, at most its lines, up when `up`.
+    fn shift_lines(&mut self, region: &mut ScrollRegion, m: usize, up: bool) {
+        let len = region.len();
+        let blank = vec![Cell::blank(&self.cursor.template); region.line_width()];
+        if up {
+            let leaving: Vec<_> = (0..m).map(|i| self.read_line(region, i)).collect();
+            for i in 0..len - m {
+                let line = self.read_line(region, i + m);
+                self.write_line(region, i, &line);
+            }
+            for i in 0..m {
+                let line = region.after.pop_front().unwrap_or_else(|| blank.clone());
+                self.write_line(region, len - m + i, &line);
+            }
+            region.before.extend(leaving);
+            while region.before.len() > region.capacity {
+                region.before.pop_front();
+            }
+        } else {
+            let leaving: Vec<_> = (len - m..len).map(|i| self.read_line(region, i)).collect();
+            for i in (m..len).rev() {
+                let line = self.read_line(region, i - m);
+                self.write_line(region, i, &line);
+            }
+            for i in (0..m).rev() {
+                let line = region.before.pop_back().unwrap_or_else(|| blank.clone());
+                self.write_line(region, i, &line);
+            }
+            for line in leaving.into_iter().rev() {
+                region.after.push_front(line);
+            }
+            region.after.truncate(region.capacity);
+        }
+    }
+
+    /// Like `shift_lines` for a region at the top of the main screen, as
+    /// wide as it, whose rows go into the scrollback.
+    fn shift_scrollback_region(&mut self, region: &mut ScrollRegion, m: usize, up: bool) {
+        let len = region.len();
+        let bottom = len - 1;
+        let template = self.cursor.template;
+        let (top_margin, bottom_margin) = (self.scroll_top, self.scroll_bottom);
+        if up {
+            self.scroll_top = 0;
+            self.scroll_bottom = bottom;
+            self.scroll_up(m);
+            (self.scroll_top, self.scroll_bottom) = (top_margin, bottom_margin);
+            region.pulled = (region.pulled + m).min(self.primary.max_history);
+            for i in 0..m {
+                if let Some(line) = region.after.pop_front() {
+                    self.write_line(region, len - m + i, &line);
+                }
+            }
+            return;
+        }
+        let leaving: Vec<_> = (len - m..len).map(|i| self.read_line(region, i)).collect();
+        for _ in 0..m {
+            if region.pulled > 0 {
+                let line = self.top_line();
+                // The row at the bottom of the region leaves it, with its images.
+                let leaving = line + bottom as i64;
+                // `pulled` is at most the history's rows.
+                self.graphics_mut().clear_tops(leaving);
+                if self.grid_mut().scroll_down_from_history(bottom, &template) {
+                    region.pulled -= 1;
+                    self.graphics_mut().shift(line + bottom as i64 + 1, -1);
+                    self.move_prompt_end(0, bottom, 1);
+                    let history = self.primary.history.len();
+                    self.display_offset = self.display_offset.min(history);
+                    continue;
+                }
+                region.pulled = 0;
+            }
+            self.scroll_top = 0;
+            self.scroll_bottom = bottom;
+            self.scroll_down(1);
+            (self.scroll_top, self.scroll_bottom) = (top_margin, bottom_margin);
+        }
+        for line in leaving.into_iter().rev() {
+            region.after.push_front(line);
+        }
+        region.after.truncate(region.capacity);
+    }
+}

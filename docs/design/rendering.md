@@ -33,7 +33,25 @@ history and after any scroll by rows) next to `display_offset`, and
 images that far down, adds the line above the top row, and then cuts the
 grid's quads to its rectangle (adjusting texture coordinates), so both
 backends need nothing more and nothing spills into the padding. The
-overlays are not shifted. Mouse positions subtract the offset in `cell_at`.
+overlays are not shifted. Mouse positions subtract the offset in `cell_at`, which also
+moves the cell by the offset of the scroll region it is in (`scroll_region::drawn_cell`).
+
+**Scroll regions.** For each smooth scroll region (OSC 2254, see
+[Escape sequences](escape-sequences.md)) the builder first draws the cells
+where they are. Then, for each region with a non-zero offset, it moves the
+quads whose center is in the region's rectangle by the offset, down or right
+when positive, and cuts them to the rectangle (`shift_quads`, which also
+does the cutting of the sub-row offset above), so quads never spill into
+the cells around the region. The line partly shown at the region's edge,
+from `Screen::scroll_region_edge`, is drawn through the same line routine
+just outside the rectangle, then moved and cut the same way; with no kept
+line the edge stays blank. The cursor and selection are quads of the cells,
+so they move along. Images that move with a region (`Placement::region`)
+are moved by its offset and cut to its rectangle, whatever the offset;
+placeholder images follow their cells. While the view is scrolled back or by
+pixels the regions are drawn where they are. With no region this costs one
+emptiness check. Both backends need nothing more: the quads are final, and
+the CPU backend's band fingerprints are taken from them.
 
 Images become quads too (mode 3), with the image's uid recorded in
 `Batch::images`. By z-index they go under the cell backgrounds (below

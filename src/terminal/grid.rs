@@ -661,6 +661,20 @@ impl Grid {
         }
     }
 
+    /// Scrolls rows `0..=bottom` down by one, the newest row of the history
+    /// coming in at the top. Returns false, changing nothing, when the
+    /// history is empty.
+    pub fn scroll_down_from_history(&mut self, bottom: usize, template: &Cell) -> bool {
+        let Some(mut row) = self.history.pop_back() else {
+            return false;
+        };
+        self.scroll_down(0, bottom, 1, template);
+        row.resize(self.cols);
+        self.rows[0] = row;
+        self.scrolled = self.scrolled.saturating_sub(1);
+        true
+    }
+
     /// Resizes without reflowing. When shrinking vertically, `keep_row` (the
     /// cursor row) stays on screen by moving rows above it into history;
     /// when growing, rows come back from the history.

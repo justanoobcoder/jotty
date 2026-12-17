@@ -26,6 +26,7 @@ use crate::search::{Matched, Matches};
 use crate::selection::{Point, Selection};
 use crate::shape::{Shaped, ShapedGlyph};
 use crate::terminal::graphics::{self, PLACEHOLDER, PlaceholderCell};
+use crate::terminal::scroll_region::{Orientation, Rect};
 use crate::terminal::{Cell, Color, CursorShape, DefaultColors, Flags, Screen, Underline};
 
 /// One of the two backends, which draw the same [`Batch`].
@@ -666,6 +667,8 @@ struct ImageQuad {
     uid: u64,
     rect: [f32; 4],
     uv: [f32; 4],
+    /// Already placed in a scroll region, where its cells aren't moved.
+    fixed: bool,
 }
 
 impl ImageQuad {
@@ -697,21 +700,43 @@ impl ImageQuad {
     /// Cuts the quad to the rows between the `(top, bottom)` pixel lines.
     /// Returns whether anything is left.
     fn clip_rows(&mut self, (top, bottom): (f32, f32)) -> bool {
+        self.shift_clip([f32::NEG_INFINITY, top, f32::INFINITY, bottom], (0.0, 0.0))
+    }
+
+    /// Moves the quad by `d` pixels and cuts it to `clip`, `[left, top,
+    /// right, bottom]`. Returns whether anything is left.
+    fn shift_clip(&mut self, clip: [f32; 4], (dx, dy): (f32, f32)) -> bool {
         let [x, y, w, h] = self.rect;
         let [u0, v0, u1, v1] = self.uv;
-        let (cut0, cut1) = (y.max(top), (y + h).min(bottom));
-        if cut0 >= cut1 {
+        let (x, y) = (x + dx, y + dy);
+        let (cut_x0, cut_x1) = (x.max(clip[0]), (x + w).min(clip[2]));
+        let (cut_y0, cut_y1) = (y.max(clip[1]), (y + h).min(clip[3]));
+        if cut_x0 >= cut_x1 || cut_y0 >= cut_y1 {
             return false;
         }
+        let u = |px: f32| u0 + (px - x) / w * (u1 - u0);
         let v = |py: f32| v0 + (py - y) / h * (v1 - v0);
-        self.rect = [x, cut0, w, cut1 - cut0];
-        self.uv = [u0, v(cut0), u1, v(cut1)];
+        self.rect = [cut_x0, cut_y0, cut_x1 - cut_x0, cut_y1 - cut_y0];
+        self.uv = [u(cut_x0), v(cut_y0), u(cut_x1), v(cut_y1)];
         true
+    }
+
+    /// Moves a quad that is in the rectangle `clip` by `d` and cuts it to
+    /// the rectangle; those outside it, and the fixed ones, stay as they
+    /// are. Returns whether anything is left.
+    fn shift_into(&mut self, clip: [f32; 4], d: (f32, f32)) -> bool {
+        let [x, y, w, h] = self.rect;
+        self.fixed || !in_rect([x, y, x + w, y + h], clip) || self.shift_clip(clip, d)
     }
 }
 
 /// The parts of images that placements show on the visible rows.
-fn placement_quads(frame: &Frame, m: CellMetrics, out: &mut Vec<ImageQuad>) {
+fn placement_quads(
+    frame: &Frame,
+    m: CellMetrics,
+    regions: &[RegionDraw],
+    out: &mut Vec<ImageQuad>,
+) {
     let screen = frame.screen;
     let images = screen.graphics();
     let (cw, ch) = (m.width as f32, m.height as f32);
@@ -729,17 +754,30 @@ fn placement_quads(frame: &Frame, m: CellMetrics, out: &mut Vec<ImageQuad>) {
         let y = oy + frame.scroll_px as f32 + (p.line - top) as f32 * ch + dy;
         let [sx, sy, sw, sh] = p.source.map(|v| v as f32);
         let (w, h) = p.pixel_size((m.width, m.height));
-        if let Some((rect, uv)) = ImageQuad::clipped(
-            [x, y, w, h],
-            [sx, sy, sw, sh],
-            (image.width, image.height),
-            clip,
-        ) {
+        // An image that moves with a region is moved with it and cut to
+        // its rectangle.
+        let region = regions.iter().find(|r| p.region != 0 && r.id == p.region);
+        let (rect, clip) = match region {
+            Some(r) => (
+                [x + r.d.0, y + r.d.1, w, h],
+                [
+                    r.clip[0],
+                    r.clip[1],
+                    r.clip[2] - r.clip[0],
+                    r.clip[3] - r.clip[1],
+                ],
+            ),
+            None => ([x, y, w, h], clip),
+        };
+        if let Some((rect, uv)) =
+            ImageQuad::clipped(rect, [sx, sy, sw, sh], (image.width, image.height), clip)
+        {
             out.push(ImageQuad {
                 z: p.z,
                 uid: image.uid,
                 rect,
                 uv,
+                fixed: true,
             });
         }
     }
@@ -788,6 +826,7 @@ fn placeholder_quad(
         uid: image.uid,
         rect,
         uv,
+        fixed: false,
     })
 }
 
@@ -844,24 +883,63 @@ fn style_of(cell: &Cell) -> Style {
 /// the `(top, bottom)` pixel lines, adjusting texture coordinates, and
 /// drops those left with nothing.
 fn clip_rows(vertices: &mut Vec<f32>, (top, bottom): (f32, f32)) {
+    let all = [f32::NEG_INFINITY, top, f32::INFINITY, bottom];
+    shift_quads(vertices, 0, all, (0.0, 0.0), false);
+}
+
+/// Moves the quads in `vertices` (see [`Batch::quad`]) from the float at
+/// `from` on by `d` pixels, and cuts them to `clip`, `[left, top, right,
+/// bottom]`, adjusting texture coordinates; those left with nothing are
+/// dropped. With `inside_only`, only the quads whose center is in `clip`
+/// are moved and cut.
+fn shift_quads(
+    vertices: &mut Vec<f32>,
+    from: usize,
+    clip: [f32; 4],
+    (dx, dy): (f32, f32),
+    inside_only: bool,
+) {
     const QUAD: usize = 6 * VERTEX_FLOATS;
-    // The vertices on a quad's top edge (0, 1 and 3), and its bottom edge.
+    // The vertices on a quad's top edge (0, 1 and 3), its bottom edge, left
+    // edge (0, 2 and 5) and right edge.
     const TOP: [usize; 3] = [0, 1, 3];
     const BOTTOM: [usize; 3] = [2, 4, 5];
-    let mut kept = 0;
-    for start in (0..vertices.len()).step_by(QUAD) {
+    const LEFT: [usize; 3] = [0, 2, 5];
+    const RIGHT: [usize; 3] = [1, 3, 4];
+    let [left, top, right, bottom] = clip;
+    let mut kept = from;
+    for start in (from..vertices.len()).step_by(QUAD) {
         let at = |i: usize, field: usize| start + i * VERTEX_FLOATS + field;
-        let (y0, y1) = (vertices[at(0, 1)], vertices[at(2, 1)]);
-        let (v0, v1) = (vertices[at(0, 3)], vertices[at(2, 3)]);
-        let (cut0, cut1) = (y0.max(top), y1.min(bottom));
-        if cut0 >= cut1 {
+        let (x0, y0) = (vertices[at(0, 0)], vertices[at(0, 1)]);
+        let (x1, y1) = (vertices[at(4, 0)], vertices[at(4, 1)]);
+        if inside_only && !in_rect([x0, y0, x1, y1], clip) {
+            vertices.copy_within(start..start + QUAD, kept);
+            kept += QUAD;
             continue;
         }
-        if (cut0, cut1) != (y0, y1) {
-            let v = |y: f32| v0 + (y - y0) / (y1 - y0) * (v1 - v0);
-            for (edge, y) in [(TOP, cut0), (BOTTOM, cut1)] {
-                for i in edge {
-                    vertices[at(i, 1)] = y;
+        let (x0, x1, y0, y1) = (x0 + dx, x1 + dx, y0 + dy, y1 + dy);
+        let (u0, u1) = (vertices[at(0, 2)], vertices[at(4, 2)]);
+        let (v0, v1) = (vertices[at(0, 3)], vertices[at(4, 3)]);
+        let (cut_x0, cut_x1) = (x0.max(left), x1.min(right));
+        let (cut_y0, cut_y1) = (y0.max(top), y1.min(bottom));
+        if cut_x0 >= cut_x1 || cut_y0 >= cut_y1 {
+            continue;
+        }
+        let u = |x: f32| u0 + (x - x0) / (x1 - x0) * (u1 - u0);
+        let v = |y: f32| v0 + (y - y0) / (y1 - y0) * (v1 - v0);
+        // The texture coordinates only change where the quad is cut.
+        for (edge, x, cut) in [(LEFT, cut_x0, cut_x0 != x0), (RIGHT, cut_x1, cut_x1 != x1)] {
+            for i in edge {
+                vertices[at(i, 0)] = x;
+                if cut {
+                    vertices[at(i, 2)] = u(x);
+                }
+            }
+        }
+        for (edge, y, cut) in [(TOP, cut_y0, cut_y0 != y0), (BOTTOM, cut_y1, cut_y1 != y1)] {
+            for i in edge {
+                vertices[at(i, 1)] = y;
+                if cut {
                     vertices[at(i, 3)] = v(y);
                 }
             }
@@ -870,6 +948,73 @@ fn clip_rows(vertices: &mut Vec<f32>, (top, bottom): (f32, f32)) {
         kept += QUAD;
     }
     vertices.truncate(kept);
+}
+
+/// Whether the quad `[x0, y0, x1, y1]` belongs to the rectangle `clip`, `[left,
+/// top, right, bottom]`: its center is in it, or its top-left corner is, as a
+/// wide character's cell at the last column has its center on the edge.
+fn in_rect([x0, y0, x1, y1]: [f32; 4], [left, top, right, bottom]: [f32; 4]) -> bool {
+    let inside = |at: f32, first: f32, last: f32| at >= first && at < last;
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    (inside(cx, left, right) || inside(x0, left, right))
+        && (inside(cy, top, bottom) || inside(y0, top, bottom))
+}
+
+/// A scroll region as drawn: where its rectangle is, how far its cells are
+/// moved and the line partly shown at its edge.
+struct RegionDraw<'a> {
+    id: u32,
+    rect: Rect,
+    /// `[left, top, right, bottom]` in pixels.
+    clip: [f32; 4],
+    /// How far the cells are moved, in pixels.
+    d: (f32, f32),
+    horizontal: bool,
+    edge: Option<&'a [Cell]>,
+}
+
+impl RegionDraw<'_> {
+    fn moves(&self) -> bool {
+        self.d != (0.0, 0.0)
+    }
+}
+
+/// The scroll regions of the frame. While the view is scrolled back, or by
+/// pixels, they are drawn where they are, and images aren't cut to them.
+fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
+    let screen = frame.screen;
+    if screen.scroll_regions().is_empty() || screen.display_offset() > 0 || frame.scroll_px > 0 {
+        return Vec::new();
+    }
+    let (cw, ch) = (m.width as f32, m.height as f32);
+    let (ox, oy) = (frame.origin.0 as f32, frame.origin.1 as f32);
+    screen
+        .scroll_regions()
+        .iter()
+        .map(|region| {
+            let rect = region.rect();
+            let horizontal = region.orientation() == Orientation::Horizontal;
+            let offset = region.offset() as f32;
+            let (left, top) = (ox + rect.col as f32 * cw, oy + rect.row as f32 * ch);
+            RegionDraw {
+                id: region.id(),
+                rect,
+                clip: [
+                    left,
+                    top,
+                    left + rect.cols as f32 * cw,
+                    top + rect.rows as f32 * ch,
+                ],
+                d: if horizontal {
+                    (offset, 0.0)
+                } else {
+                    (0.0, offset)
+                },
+                horizontal,
+                edge: screen.scroll_region_edge(region),
+            }
+        })
+        .collect()
 }
 
 /// Turns a frame into quads, in `layers.batch`: cell backgrounds, then
@@ -907,8 +1052,9 @@ pub fn build(
     let cursor_color = screen.cursor_color().unwrap_or(theme.cursor);
     let offset = screen.display_offset() as isize;
     let mut images = Vec::new();
+    let regions = region_draws(frame, m);
     if !screen.graphics().is_empty() {
-        placement_quads(frame, m, &mut images);
+        placement_quads(frame, m, &regions, &mut images);
     }
 
     let cursor_at = |line: isize, row: isize, col: usize| match frame.vi_cursor {
@@ -917,30 +1063,28 @@ pub fn build(
     };
     let shift = frame.scroll_px as f32;
 
-    // With a shifted grid, the line above the top row shows in the gap.
-    let first = if frame.scroll_px > 0 { -1 } else { 0 };
-    for y in first..screen.rows() as isize {
-        let row = if y < 0 {
-            match screen.row_at(y - offset) {
-                Some(row) => row,
-                None => continue,
-            }
-        } else {
-            screen.visible_row(y as usize)
-        };
-        let line = y - offset;
-        let py = oy + shift + y as f32 * ch;
-        shapes.shape(screen, row.cells(), screen.cols(), glyphs);
+    // Draws one line of `cells` with its top at `py`, into `back` and
+    // `front`. `cursor_y` is the row to compare the cursor's with; `edge`
+    // lines show no images of their own.
+    let mut draw_line = |cells: &[Cell],
+                         line: isize,
+                         cursor_y: isize,
+                         py: f32,
+                         back: &mut Batch,
+                         front: &mut Batch,
+                         images: &mut Vec<ImageQuad>,
+                         edge: bool| {
+        shapes.shape(screen, cells, screen.cols(), glyphs);
         // The placeholder cell to the left, which the next one continues.
         let mut placeholder: Option<PlaceholderCell> = None;
         for x in 0..screen.cols() {
-            let cell = row.cells().get(x).copied().unwrap_or_default();
+            let cell = cells.get(x).copied().unwrap_or_default();
             if cell.flags.contains(Flags::WIDE_SPACER) {
                 continue;
             }
             // Default (one comparison) for nearly every cell.
             let extra = screen.extra(&cell);
-            let shown = (cell.c == PLACEHOLDER).then(|| {
+            let shown = (cell.c == PLACEHOLDER && !edge).then(|| {
                 let decoded = graphics::decode_placeholder(
                     &cell,
                     screen.cluster(&cell),
@@ -976,7 +1120,8 @@ pub fn build(
             let selected = highlight != Highlight::None;
             // The cursor may sit on the right half of a wide character,
             // which is then drawn as the cursor whole.
-            let is_cursor = cursor_at(line, y, x) || (span > 1.0 && cursor_at(line, y, x + 1));
+            let is_cursor =
+                cursor_at(line, cursor_y, x) || (span > 1.0 && cursor_at(line, cursor_y, x + 1));
             let (fg, bg) = theme.cell_colors(&cell, highlight, is_cursor.then_some(cursor_color));
             let px = ox + x as f32 * cw;
             // Blinking text that shows something; the cursor keeps its
@@ -1030,8 +1175,7 @@ pub fn build(
                 screen.cell_text(&cell, cluster_text);
                 // Emoji sequences span several cells; draw them two wide.
                 let wide = span > 1.0
-                    || row
-                        .cells()
+                    || cells
                         .get(x + 1)
                         .is_some_and(|c| c.flags.contains(Flags::CONTINUATION));
                 glyphs.cluster(cluster_text, style_of(&cell), wide)
@@ -1040,7 +1184,7 @@ pub fn build(
                 // kitty and Ghostty; otherwise it is shrunk to fit its own.
                 let wide = span > 1.0
                     || font::is_icon(cell.c)
-                        && row.cells().get(x + 1).is_some_and(|next| {
+                        && cells.get(x + 1).is_some_and(|next| {
                             next.c == ' '
                                 && screen.cluster(next).is_empty()
                                 && !next.flags.intersects(Flags::WIDE | Flags::WIDE_SPACER)
@@ -1077,6 +1221,30 @@ pub fn build(
             }
         }
         shapes.draw(front, glyphs, ox, py, cw);
+    };
+
+    // With a shifted grid, the line above the top row shows in the gap.
+    let first = if frame.scroll_px > 0 { -1 } else { 0 };
+    for y in first..screen.rows() as isize {
+        let row = if y < 0 {
+            match screen.row_at(y - offset) {
+                Some(row) => row,
+                None => continue,
+            }
+        } else {
+            screen.visible_row(y as usize)
+        };
+        let py = oy + shift + y as f32 * ch;
+        draw_line(
+            row.cells(),
+            y - offset,
+            y,
+            py,
+            back,
+            front,
+            &mut images,
+            false,
+        );
     }
 
     if cursor_visible && !block_cursor {
@@ -1113,6 +1281,72 @@ pub fn build(
                 front.rect(px, py, stroke, ch, cursor_color);
                 front.rect(px + width - stroke, py, stroke, ch, cursor_color);
             }
+        }
+    }
+
+    // Scroll regions: the cells in a region's rectangle move by its offset
+    // and are cut to it, and the line partly shown at its edge is drawn.
+    for r in regions.iter().filter(|r| r.moves()) {
+        shift_quads(&mut back.vertices, 0, r.clip, r.d, true);
+        shift_quads(&mut front.vertices, 0, r.clip, r.d, true);
+        images.retain_mut(|i| i.shift_into(r.clip, r.d));
+    }
+    let mut edge_cells = Vec::new();
+    for r in regions.iter().filter(|r| r.moves()) {
+        let Some(edge) = r.edge else {
+            continue;
+        };
+        edge_cells.clear();
+        edge_cells.resize(screen.cols(), Cell::default());
+        let region = r.rect;
+        let (b0, f0) = (back.vertices.len(), front.vertices.len());
+        if r.horizontal {
+            // The line before is the column left of the rectangle, the one
+            // after it the column right of it; each cell is drawn in the
+            // rectangle's first column, then moved there.
+            let column = if r.d.0 > 0.0 {
+                -cw
+            } else {
+                region.cols as f32 * cw
+            };
+            for (j, cell) in edge.iter().enumerate().take(region.rows) {
+                edge_cells[region.col] = *cell;
+                let py = oy + (region.row + j) as f32 * ch;
+                draw_line(
+                    &edge_cells,
+                    isize::MIN,
+                    isize::MIN,
+                    py,
+                    back,
+                    front,
+                    &mut images,
+                    true,
+                );
+            }
+            let d = (r.d.0 + column, 0.0);
+            shift_quads(&mut back.vertices, b0, r.clip, d, false);
+            shift_quads(&mut front.vertices, f0, r.clip, d, false);
+        } else {
+            let first = region.col;
+            let width = edge.len().min(region.cols);
+            edge_cells[first..first + width].copy_from_slice(&edge[..width]);
+            let row = if r.d.1 > 0.0 {
+                region.row as f32 - 1.0
+            } else {
+                (region.row + region.rows) as f32
+            };
+            draw_line(
+                &edge_cells,
+                isize::MIN,
+                isize::MIN,
+                oy + row * ch,
+                back,
+                front,
+                &mut images,
+                true,
+            );
+            shift_quads(&mut back.vertices, b0, r.clip, r.d, false);
+            shift_quads(&mut front.vertices, f0, r.clip, r.d, false);
         }
     }
 
@@ -2144,6 +2378,179 @@ mod tests {
         // The line above is cut to the 5 pixels that show; the last row at
         // the bottom to the grid's end.
         assert_eq!(tops[..3], [(10.0, 15.0), (15.0, 35.0), (35.0, 50.0)]);
+    }
+
+    /// The bounds of every quad of `mode`, as `(x0, y0, x1, y1)`.
+    fn bounds(batch: &Batch, mode: f32) -> Vec<(f32, f32, f32, f32)> {
+        batch
+            .vertices
+            .chunks(6 * VERTEX_FLOATS)
+            .filter(|quad| quad[8] == mode)
+            .map(|quad| {
+                (
+                    quad[0],
+                    quad[1],
+                    quad[4 * VERTEX_FLOATS],
+                    quad[4 * VERTEX_FLOATS + 1],
+                )
+            })
+            .collect()
+    }
+
+    fn sorted(mut quads: Vec<(f32, f32, f32, f32)>) -> Vec<(f32, f32, f32, f32)> {
+        quads.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        quads
+    }
+
+    #[test]
+    fn a_scroll_region_moves_its_cells_clips_them_and_draws_its_edge() {
+        let mut term = Terminal::new(4, 5, 0);
+        term.feed(b"\x1b[?25l");
+        // A cell with a background in every row, and another beside the
+        // region in the third.
+        for row in 1..=5 {
+            term.feed(format!("\x1b[41m\x1b[{row};1Ha").as_bytes());
+        }
+        term.feed(b"\x1b[3;4Hb\x1b[0m");
+        term.feed(b"\x1b]2254;a=d:i=1:x=1:w=2:y=2:h=3\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        let region = &term.screen().scroll_regions()[0];
+        assert_eq!(region.offset(), 15);
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        // Rows 1 and 2 hold what was in rows 2 and 3 and are drawn 15
+        // pixels down; the kept first row is the edge, drawn above them and
+        // cut to the rectangle, which starts at 20. The first and last rows
+        // and the cell beside the region stay.
+        assert_eq!(
+            sorted(bounds(&batch, 0.0)),
+            [
+                (0.0, 0.0, 10.0, 20.0),
+                (0.0, 20.0, 10.0, 35.0),
+                (0.0, 35.0, 10.0, 55.0),
+                (0.0, 55.0, 10.0, 75.0),
+                (0.0, 80.0, 10.0, 100.0),
+                (30.0, 40.0, 40.0, 60.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_horizontal_scroll_region_moves_columns_and_clips_them() {
+        let mut term = Terminal::new(6, 1, 0);
+        term.feed(b"\x1b[?25l\x1b[41mabcdef\x1b[0m");
+        term.feed(b"\x1b]2254;a=d:i=1:o=h:x=2:w=2:y=1:h=1\x1b\\\x1b]2254;a=s:i=1:d=3\x1b\\");
+        assert_eq!(term.screen().scroll_regions()[0].offset(), 7);
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        // The rectangle is x 10 to 30: the cells that moved in are drawn 7
+        // pixels right, and the one that moved out at the left is the partly
+        // shown column before it. The cell at x 30 is outside the region.
+        assert_eq!(
+            sorted(bounds(&batch, 0.0)),
+            [
+                (0.0, 0.0, 10.0, 20.0),
+                (10.0, 0.0, 17.0, 20.0),
+                (17.0, 0.0, 27.0, 20.0),
+                (30.0, 0.0, 40.0, 20.0),
+                (40.0, 0.0, 50.0, 20.0),
+                (50.0, 0.0, 60.0, 20.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn regions_are_drawn_where_they_are_while_the_view_is_scrolled() {
+        let mut term = Terminal::new(4, 2, 10);
+        term.feed(b"\x1b[?25l\x1b[41ma\r\na\r\na\r\na\x1b[0m");
+        term.feed(b"\x1b]2254;a=d:i=1:p=1:y=1:h=2\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        let unshifted = bounds(
+            &build_batch(
+                &frame(term.screen()),
+                &theme(),
+                METRICS,
+                &mut FakeGlyphs::default(),
+            ),
+            0.0,
+        );
+        assert!(unshifted.iter().any(|q| q.1 != 0.0 && q.1 % 20.0 != 0.0));
+        term.screen_mut().scroll_display(1);
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        let quads = bounds(&batch, 0.0);
+        assert!(!quads.is_empty() && quads.iter().all(|q| q.1 % 20.0 == 0.0));
+    }
+
+    #[test]
+    fn images_of_a_region_move_with_it_and_are_cut_to_its_rectangle() {
+        let mut term = Terminal::new(4, 5, 0);
+        term.feed(b"\x1b[?25l\x1b[4;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=2;AAAA\x1b\\\x1b[1;1H");
+        term.feed(b"\x1b]2254;a=d:i=1:x=1:w=2:y=2:h=3\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        let [image] = bounds(&batch, 3.0)[..] else {
+            panic!("expected one image quad");
+        };
+        // Rows 3 to 4 (y 60 to 100) moved up a row and 15 pixels down: 55 to
+        // 95, cut to the rectangle's end at 80, which shows 25 of 40 pixels.
+        assert_eq!(image, (0.0, 55.0, 10.0, 80.0));
+        let uv_bottom = batch.vertices[batch.images[0].0 * VERTEX_FLOATS..][4 * VERTEX_FLOATS + 3];
+        assert!((uv_bottom - 25.0 / 40.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn images_wider_than_a_region_are_neither_moved_nor_cut() {
+        let mut term = Terminal::new(4, 5, 0);
+        term.feed(b"\x1b[?25l\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=4,r=1;AAAA\x1b\\\x1b[1;1H");
+        term.feed(b"\x1b]2254;a=d:i=1:x=1:w=2:y=2:h=3\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        let batch = build_batch(
+            &frame(term.screen()),
+            &theme(),
+            METRICS,
+            &mut FakeGlyphs::default(),
+        );
+        assert_eq!(bounds(&batch, 3.0), [(0.0, 40.0, 40.0, 60.0)]);
+    }
+
+    #[test]
+    fn a_wide_cell_at_the_last_column_of_a_region_moves_with_it() {
+        // Its quad is centered on the rectangle's edge.
+        let mut vertices = Batch::default();
+        vertices.rect(10.0, 0.0, 20.0, 20.0, Rgb::new(1, 2, 3));
+        shift_quads(
+            &mut vertices.vertices,
+            0,
+            [0.0, 0.0, 20.0, 20.0],
+            (0.0, 5.0),
+            true,
+        );
+        assert_eq!(bounds(&vertices, 0.0), [(10.0, 5.0, 20.0, 20.0)]);
+        // One that starts at the edge belongs to the next cell.
+        let mut vertices = Batch::default();
+        vertices.rect(20.0, 0.0, 10.0, 20.0, Rgb::new(1, 2, 3));
+        shift_quads(
+            &mut vertices.vertices,
+            0,
+            [0.0, 0.0, 20.0, 20.0],
+            (0.0, 5.0),
+            true,
+        );
+        assert_eq!(bounds(&vertices, 0.0), [(20.0, 0.0, 30.0, 20.0)]);
     }
 
     #[test]

@@ -118,6 +118,7 @@ use crate::renderer::{self, Frame, Renderer, Theme, gl, software};
 use crate::search::{self, Direction, Matches};
 use crate::selection::{Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
+use crate::terminal::scroll_region;
 use crate::terminal::{
     ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MAX_TITLE_CHARS, MouseEncoding,
     MouseMode, Notification, NotifyRequest, Screen, Terminal, truncate,
@@ -423,6 +424,8 @@ struct BeforeOutput {
     alt: bool,
     selected: Option<Vec<(isize, u64)>>,
     marked: Vec<(isize, u64)>,
+    /// How many times a scroll region moved cells.
+    region_moves: u64,
 }
 
 /// Something a window asks of the whole application, done after the event
@@ -1596,6 +1599,7 @@ impl TermWindow {
             alt: screen.is_alt_screen(),
             selected: self.selection.map(|s| s.live_rows(screen)),
             marked: self.file_marks.live_rows(screen),
+            region_moves: screen.scroll_region_moves(),
         }
     }
 
@@ -1608,6 +1612,7 @@ impl TermWindow {
             alt: alt_before,
             selected,
             marked,
+            region_moves,
         } = before;
         let screen = self.term.screen_mut();
         let responses = screen.take_responses();
@@ -1682,8 +1687,12 @@ impl TermWindow {
             // Another buffer means other text; history and alternate
             // screens never share lines.
             let same_buffer = alt_before == screen.is_alt_screen();
+            // A region moved cells under the selection: it isn't moved
+            // along with them, so it goes.
+            let region_moved = screen.scroll_region_moves() != region_moves;
             if let (Some(selection), Some(rows)) = (&mut self.selection, selected) {
-                let keep = same_buffer && selection.follow_output(screen, &rows, delta);
+                let keep =
+                    same_buffer && !region_moved && selection.follow_output(screen, &rows, delta);
                 if !keep {
                     self.selection = None;
                     self.selecting = false;
@@ -2700,7 +2709,9 @@ impl TermWindow {
         self.term.screen().scroll_px().min(most)
     }
 
-    /// The visible cell under a surface-local position, as (column, row).
+    /// The visible cell under a surface-local position, as (column, row):
+    /// the one drawn there, which in a smooth scroll region is moved by its
+    /// offset.
     fn cell_at(&self, (x, y): (f64, f64)) -> (usize, usize) {
         let scale = self.scale;
         let pad = f64::from(self.padding());
@@ -2711,7 +2722,14 @@ impl TermWindow {
         let row = ((y * scale - pad - shift) / f64::from(cell.height))
             .floor()
             .max(0.0) as usize;
-        (col.min(screen.cols() - 1), row.min(screen.rows() - 1))
+        let at = (col.min(screen.cols() - 1), row.min(screen.rows() - 1));
+        // Regions are drawn where they are while the view is scrolled.
+        if screen.scroll_regions().is_empty() || screen.display_offset() > 0 || shift > 0.0 {
+            return at;
+        }
+        let pixel = (x * scale - pad, y * scale - pad);
+        let size = (f64::from(cell.width), f64::from(cell.height));
+        scroll_region::drawn_cell(screen.scroll_regions(), at, pixel, size)
     }
 
     /// The pixel of the text area under a surface-local position, as (x,

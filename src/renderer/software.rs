@@ -710,6 +710,25 @@ mod tests {
     }
 
     #[test]
+    fn a_quad_moved_and_cut_by_a_scroll_region_changes_the_bands_it_leaves_and_enters() {
+        let bands = bands(0, 10, 3, 30);
+        let color = Rgb::new(1, 2, 3);
+        let mut batch = Batch::default();
+        batch.rect(0.0, 0.0, 5.0, 10.0, color);
+        let before = fingerprint(&batch, &bands, CLEAR, 0);
+        // Moved down by 15 pixels and cut to a region that ends at 20.
+        let mut moved = Batch::default();
+        moved.rect(0.0, 15.0, 5.0, 5.0, color);
+        let after = fingerprint(&moved, &bands, CLEAR, 0);
+        assert_eq!(changed(&bands, &after, &before), [(0, 20)]);
+        // Only the band it is in differs from the same quad drawn higher.
+        let mut higher = Batch::default();
+        higher.rect(0.0, 12.0, 5.0, 8.0, color);
+        let other = fingerprint(&higher, &bands, CLEAR, 0);
+        assert_eq!(changed(&bands, &after, &other), [(10, 20)]);
+    }
+
+    #[test]
     fn color_glyphs_blend_premultiplied() {
         let mut color = vec![0; (COLOR_ATLAS_SIZE * COLOR_ATLAS_SIZE * 4) as usize];
         // Half-transparent blue (premultiplied BGRA), then opaque red.
