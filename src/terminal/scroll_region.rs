@@ -81,8 +81,6 @@ pub struct ScrollRegion {
     pulled: usize,
 }
 
-// The getters are for the renderer.
-#[allow(dead_code)]
 impl ScrollRegion {
     #[must_use]
     pub fn id(&self) -> u32 {
@@ -104,12 +102,6 @@ impl ScrollRegion {
     #[must_use]
     pub fn offset(&self) -> i64 {
         self.offset
-    }
-
-    /// The position of the region in pixels.
-    #[must_use]
-    pub fn position(&self) -> i64 {
-        self.position
     }
 
     /// How many lines the region has: rows, or columns when horizontal.
@@ -407,8 +399,6 @@ impl Screen {
 
     /// The regions, in the order they were defined. See the module
     /// documentation for how to draw them.
-    // For the renderer.
-    #[allow(dead_code)]
     #[must_use]
     pub fn scroll_regions(&self) -> &[ScrollRegion] {
         &self.scroll_regions
@@ -420,8 +410,6 @@ impl Screen {
     /// A row from the scrollback may have fewer cells than the width: the
     /// missing ones are blank. A line is a row of the rectangle's width, or
     /// a column of its height for a horizontal region.
-    // For the renderer.
-    #[allow(dead_code)]
     #[must_use]
     pub fn scroll_region_edge<'a>(&'a self, region: &'a ScrollRegion) -> Option<&'a [Cell]> {
         if region.offset > 0 {
