@@ -102,6 +102,7 @@ use crate::drop;
 use crate::editor::{self, Position, TempFile};
 use crate::file_marks::{FileMark, FileMarks};
 use crate::font::{self, Fonts};
+use crate::glide::Glide;
 use crate::hints::{self, Hints, Patterns};
 use crate::ime::{Content, ImeState, Surrounding};
 use crate::input::{
@@ -609,6 +610,8 @@ struct TermWindow {
     pending_clipboard_write: Option<ClipboardWrite>,
     pointer_pos: (f64, f64),
     scroll_accum: Accumulated,
+    /// The smooth scroll of wheel notches in progress, if any.
+    glide: Option<Glide>,
     /// Button held down while reporting to the program, if any.
     held_buttons: Vec<MouseButton>,
     /// Cell (or pixel, for `?1016`) of the last reported pointer event, to
@@ -1076,6 +1079,7 @@ impl TermWindow {
             pending_clipboard_write: None,
             pointer_pos: (0.0, 0.0),
             scroll_accum: Accumulated::default(),
+            glide: None,
             held_buttons: Vec::new(),
             mouse_cell: None,
             detail: DetailedMouse::default(),
@@ -3810,11 +3814,55 @@ impl TermWindow {
                 (false, false) => b"\x1b[B",
             };
             self.send(&key.repeat(lines.unsigned_abs()));
-        } else {
+        } else if touchpad || !self.config.terminal.smooth_scroll || self.hints.is_some() {
             self.term.screen_mut().scroll_display(-lines);
             if self.term.screen_mut().take_dirty() {
                 self.request_redraw();
             }
+        } else {
+            // Positive is into the history for the screen.
+            let pixels = -lines as i64 * i64::from(self.renderer.cell().height);
+            let now = Instant::now();
+            let view = self.view_pos();
+            match &mut self.glide {
+                Some(glide) if glide.view == view => glide.extend(pixels, now),
+                glide => *glide = Some(Glide::new(pixels, view, now)),
+            }
+            // The frame that follows moves the view.
+            self.request_redraw();
+        }
+    }
+
+    /// The view's position in pixels from the bottom of the history.
+    fn view_pos(&self) -> i64 {
+        let screen = self.term.screen();
+        screen.display_offset() as i64 * i64::from(self.renderer.cell().height)
+            + i64::from(screen.scroll_px())
+    }
+
+    /// Moves the view on in the wheel's smooth scroll, once per frame. It
+    /// ends at its target, at an end of the history, or when anything else
+    /// moved the view.
+    fn step_glide(&mut self) {
+        let Some(mut glide) = self.glide.take() else {
+            return;
+        };
+        if self.view_pos() != glide.view
+            || self.term.screen().is_alt_screen()
+            || self.hints.is_some()
+        {
+            return;
+        }
+        let (delta, done) = glide.step(Instant::now());
+        let height = self.renderer.cell().height;
+        self.term.screen_mut().scroll_pixels(delta, height);
+        self.term.screen_mut().take_dirty();
+        self.dirty = true;
+        let view = self.view_pos();
+        // Short of where it should be: the end of the history.
+        if view == glide.view + delta && !done {
+            glide.view = view;
+            self.glide = Some(glide);
         }
     }
 
@@ -5187,6 +5235,7 @@ impl CompositorHandler for App {
             return;
         };
         window.frame_pending = false;
+        window.step_glide();
         if window.dirty {
             window.request_redraw();
         }
