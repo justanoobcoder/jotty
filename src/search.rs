@@ -179,15 +179,23 @@ pub struct Matches {
 }
 
 impl Matches {
-    /// Finds the matches of `query` in the rows of `screen` in view, the
+    /// Finds the matches of `query` in the rows of `screen` in view and the
+    /// line above them, the
     /// search being at `current`. That one counts only where it still
     /// matches: output may have changed its text.
     #[must_use]
     pub fn in_view(screen: &Screen, query: &str, current: Option<(Point, Point)>) -> Matches {
         let mut all = Vec::new();
         let rows = screen.rows() as isize;
-        let top = -(screen.display_offset() as isize);
-        let bottom = top + rows - 1;
+        let view_top = -(screen.display_offset() as isize);
+        // The line above the view shows in part while the grid is shifted
+        // by a pixel scroll, when it exists.
+        let top = if screen.row_at(view_top - 1).is_some() {
+            view_top - 1
+        } else {
+            view_top
+        };
+        let bottom = view_top + rows - 1;
         if let Some(needle) = Needle::new(query) {
             // A line can wrap over the whole history. Enough of it to find
             // the matches that reach into view: each character takes at
@@ -401,6 +409,19 @@ mod tests {
         assert_eq!(shown(t.screen(), "bcdefghij", None), ["oooo", "oo.."]);
         t.screen_mut().scroll_display(1);
         assert_eq!(shown(t.screen(), "ghij", None), ["....", "..oo"]);
+    }
+
+    #[test]
+    fn the_line_above_the_view_is_marked_for_a_pixel_scroll() {
+        let mut t = Terminal::new(4, 2, 10);
+        t.feed(b"abcdefghijkl");
+        // History: "abcd"; screen: "efgh", "ijkl".
+        let matches = Matches::in_view(t.screen(), "abcd", None);
+        assert_eq!(matches.at(p(-1, 2)), Some(Matched::Other));
+        // With nothing above the view, there is nothing more to find.
+        t.screen_mut().scroll_display(isize::MAX);
+        let matches = Matches::in_view(t.screen(), "efgh", None);
+        assert_eq!(matches.at(p(0, 0)), Some(Matched::Other));
     }
 
     #[test]
