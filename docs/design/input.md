@@ -74,6 +74,17 @@ wheel once per notch (buttons 64–67), and a release always follows a
 reported press. Otherwise the pointer selects text and scrolls the
 history.
 
+With kitty's detailed mouse mode (DECSET 5523) on and tracking at 1000,
+1002 or 1003, `app.rs` builds a `DetailedMouseEvent` instead and
+`encode_detailed` writes it as `CSI > type:serial;x;y;px;py;buttons;mods;
+sec:usec;... M`. The window keeps the serial, the buttons held, the click
+count (the press before it within `DOUBLE_CLICK_MS` and half a cell
+height), whether the program was told the pointer is inside (entering goes
+before the first event, leaving waits for the last release), and the
+scroll state. A wheel reports its clicks in 1/120 units. A touchpad
+reports whole pixels, keeping the fraction for later, with the phase from
+the gesture's start and stop.
+
 ## Input method (`ime.rs`, `app.rs`)
 
 jotty binds `zwp_text_input_manager_v3` and creates one `zwp_text_input_v3`
