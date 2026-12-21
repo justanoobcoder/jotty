@@ -3890,6 +3890,20 @@ fn a_full_width_region_at_the_top_uses_the_scrollback() {
 }
 
 #[test]
+fn a_scrolled_back_view_keeps_its_lines_when_a_region_pulls_rows_from_the_history() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"o1\r\no2\r\no3\r\no4\r\no5\r\no6\r\no7\r\no8\r\no9\r\no10");
+    osc2254(&mut t, "a=d:i=1:h=3:k=2");
+    osc2254(&mut t, "a=s:i=1:d=40");
+    t.screen_mut().scroll_display(3);
+    let top = |t: &Terminal| t.screen().visible_row(0).text();
+    assert_eq!(top(&t), "o6");
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(top(&t), "o6");
+    assert_eq!(t.screen().display_offset(), 2);
+}
+
+#[test]
 fn private_regions_keep_their_rows_out_of_the_scrollback() {
     let mut t = lettered(6, 4);
     osc2254(&mut t, "a=d:i=1:p=1:k=2");
