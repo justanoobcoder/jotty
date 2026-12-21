@@ -3873,7 +3873,8 @@ impl TermWindow {
             let now = Instant::now();
             let view = self.view_pos();
             // Nowhere to go: at the bottom going down, or at the top going up.
-            if (pixels < 0 && view.0 <= 0) || (pixels > 0 && view.1 <= 0) {
+            let at_top = screen.display_offset() >= screen.grid().history.len();
+            if (pixels < 0 && view.0 <= 0) || (pixels > 0 && at_top) {
                 return;
             }
             match &mut self.glide {
@@ -3916,13 +3917,14 @@ impl TermWindow {
         self.term.screen_mut().scroll_pixels(delta, height);
         self.term.screen_mut().take_dirty();
         let view = self.view_pos();
-        if view != before {
-            self.dirty = true;
-        }
         // Short of where it should be: the end of the history.
         if glide.follows(view, delta) && !done {
             glide.set_view(view);
             self.glide = Some(glide);
+            // The next step needs a frame, even when this one moved nothing.
+            self.dirty = true;
+        } else if view != before {
+            self.dirty = true;
         }
     }
 
