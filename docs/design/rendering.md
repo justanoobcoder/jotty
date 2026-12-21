@@ -30,8 +30,8 @@ before [closing](windows.md).
 screen keeps `scroll_px` (less than a cell height, zero at the top of the
 history and after any scroll by rows) next to `display_offset`, and
 `Frame::scroll_px` carries it. The builder draws the grid, cursor and
-images that far down, adds the line above the top row, and then cuts the
-grid's quads to its rectangle (adjusting texture coordinates), so both
+images that far down, adds the line above the top row, and cuts each
+line's quads as it draws them to the grid's rectangle (adjusting texture coordinates; only lines that stick out cost anything), so both
 backends need nothing more and nothing spills into the padding. The
 hints, the vi-mode label, the search bar and the close dialog are not
 shifted, the preedit is (`draw_preedit` adds
@@ -51,11 +51,13 @@ line the edge stays blank. The cursor and selection are quads of the cells,
 so they move along. Images that move with a region (`Placement::region`)
 are moved by its offset and cut to its rectangle, whatever the offset;
 placeholder images follow their cells. While the view is scrolled back or by
-pixels the regions are drawn unshifted: the cells and the edge line stay
-where they are and the offsets are ignored, as the rows of the view are
-history rows, not the region's. The rectangle moves with the lines it
-covers, and images that belong to a region are still cut to it and to the
-grid. With no region this costs one emptiness check. Both backends need nothing more: the quads are final, and
+pixels the regions are drawn the same way: a region's rows are rows of the
+screen, which the view shows lower by `display_offset` rows and `scroll_px`
+pixels, so the rectangle moves down with them (and is cut to the grid), the
+cells and images keep the offset, and the edge line is drawn that far
+down. Rows of the history above the rectangle are never moved. Images that
+belong to a region are cut to the rectangle and to the grid. The pointer
+doesn't follow the offset in that case (`App::cell_at`). With no region this costs one emptiness check. Both backends need nothing more: the quads are final, and
 the CPU backend's band fingerprints are taken from them.
 
 Images become quads too (mode 3), with the image's uid recorded in

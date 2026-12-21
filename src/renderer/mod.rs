@@ -978,14 +978,13 @@ impl RegionDraw<'_> {
     }
 }
 
-/// The scroll regions of the frame. While the view is scrolled back, or by
-/// pixels, the cells aren't moved, as the rows of the view aren't the
-/// region's; the rectangle moves with the lines it covers, and images that
-/// belong to a region are still cut to it.
+/// The scroll regions of the frame. A region's rows are rows of the screen,
+/// which the view shows `display_offset` rows and `scroll_px` pixels lower
+/// while it is scrolled, so the rectangle moves with them, is cut to the
+/// grid, and the cells are moved by the offset as at the bottom.
 fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
     let screen = frame.screen;
     let (cw, ch) = (m.width as f32, m.height as f32);
-    let scrolled = screen.display_offset() > 0 || frame.scroll_px > 0;
     // How far down the view has moved the lines the regions cover.
     let down = screen.display_offset() as f32 * ch + frame.scroll_px as f32;
     let (ox, oy) = (frame.origin.0 as f32, frame.origin.1 as f32 + down);
@@ -1008,17 +1007,13 @@ fn region_draws<'a>(frame: &Frame<'a>, m: CellMetrics) -> Vec<RegionDraw<'a>> {
                     // Scrolled, the rectangle may reach below the grid.
                     (top + rect.rows as f32 * ch).min(grid_bottom),
                 ],
-                d: match (scrolled, horizontal) {
-                    (true, _) => (0.0, 0.0),
-                    (false, true) => (offset, 0.0),
-                    (false, false) => (0.0, offset),
+                d: if horizontal {
+                    (offset, 0.0)
+                } else {
+                    (0.0, offset)
                 },
                 horizontal,
-                edge: if scrolled {
-                    None
-                } else {
-                    screen.scroll_region_edge(region)
-                },
+                edge: screen.scroll_region_edge(region),
             }
         })
         .collect()
@@ -1069,6 +1064,8 @@ pub fn build(
         None => block_cursor && row == cursor_row as isize && col == cursor_col,
     };
     let shift = frame.scroll_px as f32;
+    // How far down the view has moved the screen's rows.
+    let down = offset as f32 * ch + shift;
 
     // Draws one line of `cells` with its top at `py`, into `back` and
     // `front`. `cursor_y` is the row to compare the cursor's with; `edge`
@@ -1333,7 +1330,7 @@ pub fn build(
             };
             for (j, cell) in edge.iter().enumerate().take(region.rows) {
                 edge_cells[region.col] = *cell;
-                let py = oy + (region.row + j) as f32 * ch;
+                let py = oy + down + (region.row + j) as f32 * ch;
                 draw_line(
                     &edge_cells,
                     isize::MIN,
@@ -1362,7 +1359,7 @@ pub fn build(
                 &edge_cells,
                 isize::MIN,
                 isize::MIN,
-                oy + row * ch,
+                oy + down + row * ch,
                 back,
                 front,
                 &mut images,
@@ -2542,20 +2539,10 @@ mod tests {
     }
 
     #[test]
-    fn regions_are_drawn_where_they_are_while_the_view_is_scrolled() {
+    fn regions_keep_their_offset_while_the_view_is_scrolled() {
         let mut term = Terminal::new(4, 2, 10);
         term.feed(b"\x1b[?25l\x1b[41ma\r\na\r\na\r\na\x1b[0m");
         term.feed(b"\x1b]2254;a=d:i=1:p=1:y=1:h=2\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
-        let unshifted = bounds(
-            &build_batch(
-                &frame(term.screen()),
-                &theme(),
-                METRICS,
-                &mut FakeGlyphs::default(),
-            ),
-            0.0,
-        );
-        assert!(unshifted.iter().any(|q| q.1 != 0.0 && q.1 % 20.0 != 0.0));
         term.screen_mut().scroll_display(1);
         let batch = build_batch(
             &frame(term.screen()),
@@ -2564,7 +2551,52 @@ mod tests {
             &mut FakeGlyphs::default(),
         );
         let quads = bounds(&batch, 0.0);
-        assert!(!quads.is_empty() && quads.iter().all(|q| q.1 % 20.0 == 0.0));
+        // The history row above the region stays; the region's first row,
+        // now the second, moves up 5 pixels and is cut to the rectangle,
+        // which starts at 20; the line partly shown below the grid's end
+        // is cut to it.
+        assert_eq!(
+            sorted(quads),
+            sorted(vec![
+                (0.0, 0.0, 10.0, 20.0),
+                (0.0, 20.0, 10.0, 35.0),
+                (10.0, 20.0, 20.0, 35.0),
+                (20.0, 20.0, 30.0, 35.0),
+                (30.0, 20.0, 40.0, 35.0),
+                (0.0, 35.0, 10.0, 40.0),
+                (10.0, 35.0, 20.0, 40.0),
+                (20.0, 35.0, 30.0, 40.0),
+                (30.0, 35.0, 40.0, 40.0),
+            ])
+        );
+    }
+
+    #[test]
+    fn regions_scrolled_by_pixels_stay_in_the_grid() {
+        let mut term = Terminal::new(4, 2, 10);
+        term.feed(b"\x1b[?25l\x1b[41ma\r\na\r\na\r\na\x1b[0m");
+        term.feed(b"\x1b]2254;a=d:i=1:p=1:y=1:h=2\x1b\\\x1b]2254;a=s:i=1:d=5\x1b\\");
+        term.screen_mut().scroll_display(1);
+        let mut f = frame(term.screen());
+        f.scroll_px = 4;
+        let batch = build_batch(&f, &theme(), METRICS, &mut FakeGlyphs::default());
+        // The history row's last 4 pixels show above the region's, which
+        // moved down with the view to 24, then up 5 for its offset (cut to
+        // the rectangle), and the line partly shown after it is cut to the
+        // grid's end.
+        let first_column: Vec<_> = sorted(bounds(&batch, 0.0))
+            .into_iter()
+            .filter(|q| q.0 == 0.0)
+            .collect();
+        assert_eq!(
+            first_column,
+            [
+                (0.0, 0.0, 10.0, 4.0),
+                (0.0, 4.0, 10.0, 24.0),
+                (0.0, 24.0, 10.0, 39.0),
+                (0.0, 39.0, 10.0, 40.0),
+            ]
+        );
     }
 
     #[test]
@@ -2589,7 +2621,7 @@ mod tests {
     }
 
     #[test]
-    fn images_of_a_region_stay_in_its_rectangle_while_the_view_is_scrolled() {
+    fn images_of_a_region_keep_their_offset_while_the_view_is_scrolled() {
         let mut term = Terminal::new(4, 6, 10);
         term.feed(b"\x1b[?25l\r\n\r\n\r\n\r\n\r\n\r\n\r\n\x1b[2;1H");
         term.feed(b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=2;AAAA\x1b\\\x1b[1;1H");
@@ -2606,9 +2638,10 @@ mod tests {
             bounds(&batch, 3.0)
         };
         assert_eq!(image(&term), [(0.0, 20.0, 10.0, 55.0)]);
-        // The view moves down a row with the rectangle, now rows 3 to 5.
+        // The view moves down a row with the rectangle, now rows 3 to 5, and
+        // the image keeps its offset: 40 to 80 moved up to 35 to 75.
         term.screen_mut().scroll_display(1);
-        assert_eq!(image(&term), [(0.0, 40.0, 10.0, 60.0)]);
+        assert_eq!(image(&term), [(0.0, 40.0, 10.0, 75.0)]);
     }
 
     #[test]
