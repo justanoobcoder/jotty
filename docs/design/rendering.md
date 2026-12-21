@@ -36,7 +36,9 @@ backends need nothing more and nothing spills into the padding. The
 hints, the vi-mode label, the search bar and the close dialog are not
 shifted, the preedit is (`draw_preedit` adds
 `scroll_px`; it is not cut to the grid). Mouse positions subtract the offset in `cell_at`, which also
-moves the cell by the offset of the scroll region it is in (`scroll_region::drawn_cell`).
+moves the cell by the offset of the scroll region it is in, the region's rows
+lying `display_offset` rows lower while the view is scrolled back
+(`scroll_region::drawn_cell`).
 
 **Scroll regions.** For each smooth scroll region (OSC 2254, see
 [Escape sequences](escape-sequences.md)) the builder first draws the cells
@@ -57,7 +59,7 @@ pixels, so the rectangle moves down with them (and is cut to the grid), the
 cells and images keep the offset, and the edge line is drawn that far
 down. Rows of the history above the rectangle are never moved. Images that
 belong to a region are cut to the rectangle and to the grid. The pointer
-doesn't follow the offset in that case (`App::cell_at`). With no region this costs one emptiness check. Both backends need nothing more: the quads are final, and
+picks the cell drawn under it by the same geometry (`App::cell_at`). With no region this costs one emptiness check. Both backends need nothing more: the quads are final, and
 the CPU backend's band fingerprints are taken from them.
 
 Images become quads too (mode 3), with the image's uid recorded in

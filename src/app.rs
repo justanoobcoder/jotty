@@ -2758,13 +2758,16 @@ impl TermWindow {
             .floor()
             .max(0.0) as usize;
         let at = (col.min(screen.cols() - 1), row.min(screen.rows() - 1));
-        // Regions are drawn where they are while the view is scrolled.
-        if screen.scroll_regions().is_empty() || screen.display_offset() > 0 || shift > 0.0 {
+        if screen.scroll_regions().is_empty() {
             return at;
         }
-        let pixel = (x * scale - pad, y * scale - pad);
+        let pixel = (x * scale - pad, y * scale - pad - shift);
         let size = (f64::from(cell.width), f64::from(cell.height));
-        scroll_region::drawn_cell(screen.scroll_regions(), at, pixel, size)
+        let offset = screen.display_offset();
+        let (col, row) =
+            scroll_region::drawn_cell(screen.scroll_regions(), at, pixel, size, offset);
+        // A region scrolled down may reach below the grid.
+        (col, row.min(screen.rows() - 1))
     }
 
     /// A surface-local position in buffer pixels from the first cell,

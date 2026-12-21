@@ -496,18 +496,25 @@ fn feature_query(pairs: &[(u8, &[u8])], queried: &[u8]) -> Option<Command> {
 }
 
 /// The cell drawn under the pointer, which is in `cell` unshifted, at
-/// pixel `(x, y)` of the grid, for cells of `size` pixels. In a region the
-/// cells are drawn moved by its offset; at the partially visible line at
-/// its edge the cell is the one at the edge of the rectangle.
+/// pixel `(x, y)` of the grid, for cells of `size` pixels. `y` counts from
+/// the top of the view's first row, without the pixel scroll. A region's
+/// rows are rows of the screen, which the view shows `display_offset` rows
+/// lower while it is scrolled back, as the renderer draws them; the cells
+/// in it are drawn moved by its offset, and at the partially visible line
+/// at its edge the cell is the one at the edge of the rectangle.
 #[must_use]
 pub fn drawn_cell(
     regions: &[ScrollRegion],
     cell: (usize, usize),
     (x, y): (f64, f64),
     size: (f64, f64),
+    display_offset: usize,
 ) -> (usize, usize) {
     let (col, row) = cell;
-    let Some(region) = regions.iter().find(|r| r.rect.contains(col, row)) else {
+    let Some(line) = row.checked_sub(display_offset) else {
+        return cell;
+    };
+    let Some(region) = regions.iter().find(|r| r.rect.contains(col, line)) else {
         return cell;
     };
     let rect = region.rect;
@@ -516,7 +523,10 @@ pub fn drawn_cell(
         (at.floor().max(first as f64) as usize).min(first + count - 1)
     };
     match region.orientation {
-        Orientation::Vertical => (col, clamp((y - offset) / size.1, rect.row, rect.rows)),
+        Orientation::Vertical => (
+            col,
+            clamp((y - offset) / size.1, rect.row + display_offset, rect.rows),
+        ),
         Orientation::Horizontal => (clamp((x - offset) / size.0, rect.col, rect.cols), row),
     }
 }

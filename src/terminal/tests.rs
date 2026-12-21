@@ -4449,16 +4449,16 @@ fn the_cell_under_the_pointer_is_the_one_drawn_there() {
     assert_eq!(regions[0].offset(), 15);
     let size = (10.0, 20.0);
     // The cells drawn 15 pixels down: row 2's cell is at y 55 to 75.
-    assert_eq!(drawn_cell(regions, (2, 3), (25.0, 70.0), size), (2, 2));
-    assert_eq!(drawn_cell(regions, (2, 2), (25.0, 55.0), size), (2, 2));
+    assert_eq!(drawn_cell(regions, (2, 3), (25.0, 70.0), size, 0), (2, 2));
+    assert_eq!(drawn_cell(regions, (2, 2), (25.0, 55.0), size, 0), (2, 2));
     // In the edge line at the top of the rectangle: its first row.
-    assert_eq!(drawn_cell(regions, (2, 1), (25.0, 30.0), size), (2, 1));
+    assert_eq!(drawn_cell(regions, (2, 1), (25.0, 30.0), size, 0), (2, 1));
     // At the bottom of the rectangle, the cell drawn there is the one above.
-    assert_eq!(drawn_cell(regions, (2, 4), (25.0, 79.0), size), (2, 3));
+    assert_eq!(drawn_cell(regions, (2, 4), (25.0, 79.0), size, 0), (2, 3));
     // Outside the rectangle: where the pointer is.
-    assert_eq!(drawn_cell(regions, (0, 3), (5.0, 70.0), size), (0, 3));
-    assert_eq!(drawn_cell(regions, (2, 0), (25.0, 10.0), size), (2, 0));
-    assert_eq!(drawn_cell(&[], (2, 3), (25.0, 70.0), size), (2, 3));
+    assert_eq!(drawn_cell(regions, (0, 3), (5.0, 70.0), size, 0), (0, 3));
+    assert_eq!(drawn_cell(regions, (2, 0), (25.0, 10.0), size, 0), (2, 0));
+    assert_eq!(drawn_cell(&[], (2, 3), (25.0, 70.0), size, 0), (2, 3));
 }
 
 #[test]
@@ -4470,13 +4470,35 @@ fn the_cell_under_the_pointer_of_a_horizontal_region() {
     let regions = t.screen().scroll_regions();
     // Offset 7: the cell in column 4 is drawn at x 47 to 57.
     assert_eq!(
-        drawn_cell(regions, (5, 1), (52.0, 25.0), (10.0, 20.0)),
+        drawn_cell(regions, (5, 1), (52.0, 25.0), (10.0, 20.0), 0),
         (4, 1)
     );
     assert_eq!(
-        drawn_cell(regions, (2, 1), (22.0, 25.0), (10.0, 20.0)),
+        drawn_cell(regions, (2, 1), (22.0, 25.0), (10.0, 20.0), 0),
         (2, 1)
     );
+}
+
+#[test]
+fn the_cell_under_the_pointer_of_a_region_while_the_view_is_scrolled() {
+    use super::scroll_region::drawn_cell;
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:x=2:w=3:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=5");
+    let regions = t.screen().scroll_regions();
+    let size = (10.0, 20.0);
+    // Scrolled back 2 rows, the rectangle (rows 1 to 4) is drawn at rows 3
+    // to 6, and the cells in it 15 pixels lower: line 2's is at y 95 to 115.
+    assert_eq!(drawn_cell(regions, (2, 5), (25.0, 100.0), size, 2), (2, 4));
+    assert_eq!(drawn_cell(regions, (2, 6), (25.0, 130.0), size, 2), (2, 5));
+    // At the edges of the rectangle, the cell at the edge.
+    assert_eq!(drawn_cell(regions, (2, 4), (25.0, 85.0), size, 2), (2, 3));
+    assert_eq!(drawn_cell(regions, (2, 6), (25.0, 135.0), size, 2), (2, 6));
+    // Above the drawn rectangle and beside it: where the pointer is.
+    assert_eq!(drawn_cell(regions, (2, 2), (25.0, 50.0), size, 2), (2, 2));
+    assert_eq!(drawn_cell(regions, (0, 5), (5.0, 100.0), size, 2), (0, 5));
+    // The row of a line above the screen: unchanged.
+    assert_eq!(drawn_cell(regions, (2, 1), (25.0, 30.0), size, 2), (2, 1));
 }
 
 #[test]

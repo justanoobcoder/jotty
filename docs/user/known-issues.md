@@ -81,8 +81,6 @@ nothing surprises you.
   is not cleared when a program changes the text there.
 - A window resize drops what smooth scrolling regions kept, and removes
   those that no longer fit, without telling the program.
-- While the view is scrolled back, the pointer picks the cells of a smooth
-  scrolling region as if they weren't moved by the region's offset.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
   or set explicitly), Neovim detects curly and colored underlines by
   querying jotty (DECRQSS). That query doesn't survive relays such as
