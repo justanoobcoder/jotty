@@ -74,7 +74,11 @@ again).
   that lies entirely outside its rectangle is not shown, but lies at the
   lines (columns) next to it, so text, margin scrolls and the delete
   commands that go by position leave it alone (`Kept`). One that reaches
-  into the rectangle is shown, and treated as any image. Images kept after a
+  into the rectangle is shown, and treated as any image by its whole extent,
+  so text or a margin scroll next to the region cuts or moves its hidden
+  part too. A line feed at the bottom of a scrolling margin that starts at
+  the top leaves images kept before a region below the margin behind, at
+  their lines, so they end up farther from the region. Images kept after a
   region that uses the scrollback go with the rows when the screen scrolls
   them, even in part, into the history. Each move of cells is logged (`RegionMove`: lines and
   columns of the rectangle in screen lines, the distance, and `scrolled`

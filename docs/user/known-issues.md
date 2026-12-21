@@ -77,7 +77,10 @@ nothing surprises you.
 - Smooth scrolling regions (OSC 2254, kitty's smooth scrolling protocol)
   are supported, but the specification is still under review in kitty and
   may change. Images of a region that uses the scrollback follow the rows
-  as when scrolling the screen.
+  as when scrolling the screen. Images partly moved out of a region can be
+  cut by text or moved by scrolling next to the region, and images a
+  region keeps above it can be displaced when a scrolling margin above the
+  region scrolls.
 - A window resize drops what smooth scrolling regions kept, and removes
   those that no longer fit, without telling the program.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,
