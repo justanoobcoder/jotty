@@ -885,12 +885,19 @@ fn style_of(cell: &Cell) -> Style {
     )
 }
 
-/// Cuts the quads in `vertices` (see [`Batch::quad`]) to the rows between
-/// the `(top, bottom)` pixel lines, adjusting texture coordinates, and
-/// drops those left with nothing.
-fn clip_rows(vertices: &mut Vec<f32>, (top, bottom): (f32, f32)) {
-    let all = [f32::NEG_INFINITY, top, f32::INFINITY, bottom];
-    shift_quads(vertices, 0, all, (0.0, 0.0), false);
+/// The floats of a quad in [`Batch::vertices`].
+const QUAD: usize = 6 * VERTEX_FLOATS;
+
+/// Cuts the quads in `vertices` (see [`Batch::quad`]) from the float at
+/// `from` on to the rows between the `(top, bottom)` pixel lines, adjusting
+/// texture coordinates, and drops those left with nothing. Most frames have
+/// nothing to cut, so it first looks and moves nothing then.
+fn clip_rows(vertices: &mut Vec<f32>, from: usize, (top, bottom): (f32, f32)) {
+    let crosses = |quad: &[f32; QUAD]| quad[1] < top || quad[4 * VERTEX_FLOATS + 1] > bottom;
+    if vertices[from..].as_chunks::<QUAD>().0.iter().any(crosses) {
+        let all = [f32::NEG_INFINITY, top, f32::INFINITY, bottom];
+        shift_quads(vertices, from, all, (0.0, 0.0), false);
+    }
 }
 
 /// Moves the quads in `vertices` (see [`Batch::quad`]) from the float at
@@ -905,7 +912,6 @@ fn shift_quads(
     (dx, dy): (f32, f32),
     inside_only: bool,
 ) {
-    const QUAD: usize = 6 * VERTEX_FLOATS;
     // The side of the quad each of its 6 vertices is on, as in
     // [`Batch::quad`]: (0 left, 1 right; 0 top, 1 bottom).
     const CORNERS: [(usize, usize); 6] = [(0, 0), (1, 0), (0, 1), (1, 0), (1, 1), (0, 1)];
@@ -1225,6 +1231,7 @@ pub fn build(
         shapes.draw(front, glyphs, ox, py, cw);
     };
 
+    let grid = (oy, oy + screen.rows() as f32 * ch);
     // With a shifted grid, the line above the top row shows in the gap.
     let first = if frame.scroll_px > 0 { -1 } else { 0 };
     for y in first..screen.rows() as isize {
@@ -1237,6 +1244,7 @@ pub fn build(
             screen.visible_row(y as usize)
         };
         let py = oy + shift + y as f32 * ch;
+        let (b0, f0) = (back.vertices.len(), front.vertices.len());
         draw_line(
             row.cells(),
             y - offset,
@@ -1248,8 +1256,16 @@ pub fn build(
             false,
             0..screen.cols(),
         );
+        // Of a shifted grid, the first and last lines (and glyphs sticking
+        // out of any) leave it; cutting each line as it is drawn, the rest
+        // of the quads aren't looked at again.
+        if frame.scroll_px > 0 {
+            clip_rows(&mut back.vertices, b0, grid);
+            clip_rows(&mut front.vertices, f0, grid);
+        }
     }
 
+    let cursor_from = front.vertices.len();
     if cursor_visible && !block_cursor {
         // On the right half of a wide character, the cursor covers the
         // whole character.
@@ -1284,6 +1300,9 @@ pub fn build(
                 front.rect(px, py, stroke, ch, cursor_color);
                 front.rect(px + width - stroke, py, stroke, ch, cursor_color);
             }
+        }
+        if frame.scroll_px > 0 {
+            clip_rows(&mut front.vertices, cursor_from, grid);
         }
     }
 
@@ -1356,9 +1375,6 @@ pub fn build(
     }
 
     if frame.scroll_px > 0 {
-        let grid = (oy, oy + screen.rows() as f32 * ch);
-        clip_rows(&mut back.vertices, grid);
-        clip_rows(&mut front.vertices, grid);
         images.retain_mut(|image| image.clip_rows(grid));
     }
 
@@ -2383,6 +2399,60 @@ mod tests {
         // The line above is cut to the 5 pixels that show; the last row at
         // the bottom to the grid's end.
         assert_eq!(tops[..3], [(10.0, 15.0), (15.0, 35.0), (35.0, 50.0)]);
+    }
+
+    /// Glyphs 60 pixels tall that stick 25 out of their cell on top.
+    struct Tall(FakeGlyphs);
+
+    impl GlyphCache for Tall {
+        fn underline(&mut self, style: Underline, cells: u32) -> Option<GlyphInfo> {
+            self.0.underline(style, cells)
+        }
+
+        fn cluster(&mut self, text: &str, style: Style, wide: bool) -> Option<GlyphInfo> {
+            self.0.cluster(text, style, wide)
+        }
+
+        fn shape(&mut self, text: &str, starts: &[usize], style: Style) -> Option<Rc<Shaped>> {
+            self.0.shape(text, starts, style)
+        }
+
+        fn shaped(&mut self, glyph: &ShapedGlyph) -> Option<GlyphInfo> {
+            self.0.shaped(glyph)
+        }
+
+        fn glyph(&mut self, c: char, style: Style, wide: bool) -> Option<GlyphInfo> {
+            let glyph = self.0.glyph(c, style, wide)?;
+            Some(GlyphInfo {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                height: 60,
+                top: -25,
+                ..glyph
+            })
+        }
+    }
+
+    #[test]
+    fn glyphs_sticking_out_of_a_shifted_grid_are_cut_to_it() {
+        let mut term = Terminal::new(4, 3, 10);
+        term.feed(b"\x1b[41ma\r\nb\r\nc\x1b[0m\x1b[6 q");
+        let mut f = frame(term.screen());
+        f.origin = (0, 10);
+        f.scroll_px = 5;
+        let batch = build_batch(&f, &theme(), METRICS, &mut Tall(FakeGlyphs::default()));
+        let mut glyphs = 0;
+        for quad in batch.vertices.chunks(6 * VERTEX_FLOATS) {
+            for v in quad.chunks(VERTEX_FLOATS) {
+                assert!(
+                    (10.0..=70.0).contains(&v[1]),
+                    "{} is outside the grid",
+                    v[1]
+                );
+            }
+            glyphs += usize::from(quad[8] == 1.0);
+        }
+        // The line above shows only the bottom of its glyph, if any.
+        assert!(glyphs >= 3);
     }
 
     /// The bounds of every quad of `mode`, as `(x0, y0, x1, y1)`.
