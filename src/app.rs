@@ -3844,6 +3844,10 @@ impl TermWindow {
             let pixels = -lines as i64 * i64::from(self.renderer.cell().height);
             let now = Instant::now();
             let view = self.view_pos();
+            // Nowhere to go: at the bottom going down, or at the top going up.
+            if (pixels < 0 && view.0 <= 0) || (pixels > 0 && view.1 <= 0) {
+                return;
+            }
             match &mut self.glide {
                 Some(glide) if glide.follows(view, 0) => glide.extend(pixels, now),
                 glide => *glide = Some(Glide::new(pixels, view, now)),
@@ -3879,11 +3883,14 @@ impl TermWindow {
             return;
         }
         let (delta, done) = glide.step(Instant::now());
+        let before = self.view_pos();
         let height = self.renderer.cell().height;
         self.term.screen_mut().scroll_pixels(delta, height);
         self.term.screen_mut().take_dirty();
-        self.dirty = true;
         let view = self.view_pos();
+        if view != before {
+            self.dirty = true;
+        }
         // Short of where it should be: the end of the history.
         if glide.follows(view, delta) && !done {
             glide.set_view(view);
