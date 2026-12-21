@@ -2795,8 +2795,15 @@ impl TermWindow {
     /// The grid cell under a surface-local position, in selection coordinates.
     fn point_at(&self, pos: (f64, f64)) -> Point {
         let (col, row) = self.cell_at(pos);
+        let screen = self.term.screen();
+        let top = -(screen.display_offset() as isize);
+        // The strip of the partly shown line above the view, in a pixel
+        // scroll, belongs to that line (if there is one), not to row 0.
+        let above = self.text_offset(pos).1 < 0.0
+            && pos.1 * self.scale >= f64::from(self.padding())
+            && screen.row_at(top - 1).is_some();
         Point {
-            line: row as isize - self.term.screen().display_offset() as isize,
+            line: if above { top - 1 } else { top + row as isize },
             col,
         }
     }
