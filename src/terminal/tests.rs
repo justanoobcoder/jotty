@@ -4115,7 +4115,7 @@ fn removing_regions() {
 }
 
 #[test]
-fn resets_resizes_and_screen_switches_remove_regions() {
+fn resets_and_screen_switches_remove_regions() {
     let define = |t: &mut Terminal| {
         osc2254(t, "a=d:i=1:y=2:h=2");
         assert_eq!(t.screen().scroll_regions().len(), 1);
@@ -4138,20 +4138,88 @@ fn resets_resizes_and_screen_switches_remove_regions() {
     assert!(t.screen().scroll_regions().is_empty());
     t.feed(b"\x1b[?47l");
     define(&mut t);
-    t.screen_mut().resize(6, 5);
-    assert!(t.screen().scroll_regions().is_empty());
-    define(&mut t);
-    // The same size is no change.
-    t.screen_mut().resize(6, 5);
-    t.screen_mut().set_cell_size(10, 20);
-    assert_eq!(t.screen().scroll_regions().len(), 1);
-    // A font size change.
-    t.screen_mut().set_cell_size(12, 24);
-    assert!(t.screen().scroll_regions().is_empty());
     // Removing them explicitly, as the application can.
     define(&mut t);
     t.screen_mut().remove_scroll_regions();
     assert!(t.screen().scroll_regions().is_empty());
+}
+
+#[test]
+fn a_resize_keeps_the_regions_that_fit_without_what_they_kept() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=2:x=2:w=3");
+    osc2254(&mut t, "a=d:i=2:y=4:h=3");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    // Region 2 reaches past the last row, region 1 fits.
+    t.screen_mut().resize(6, 5);
+    assert_eq!(region_state(&mut t, 2), "i=2");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=0:b=0:f=0");
+    // Narrower than the region's columns.
+    t.screen_mut().resize(3, 5);
+    assert!(t.screen().scroll_regions().is_empty());
+    // The same size is no change.
+    osc2254(&mut t, "a=d:i=1:y=2:h=2");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    t.screen_mut().resize(3, 5);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    // Growing keeps it too.
+    t.screen_mut().resize(8, 9);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=0:b=0:f=0");
+}
+
+#[test]
+fn a_resize_keeps_a_scrollback_region_only_as_wide_as_the_screen() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"o1\r\no2\r\no3\r\no4\r\no5\r\no6");
+    osc2254(&mut t, "a=d:i=1:h=3:k=2");
+    osc2254(&mut t, "a=s:i=1:d=40");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=40:r=0:b=2:f=0");
+    // Taller: the rows it took from the history are not its own any more.
+    t.screen_mut().resize(6, 5);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=40:r=0:b=0:f=0");
+    assert_eq!(t.screen().scroll_regions().len(), 1);
+    t.screen_mut().resize(8, 5);
+    assert!(t.screen().scroll_regions().is_empty());
+}
+
+#[test]
+fn a_resize_cuts_the_images_of_a_region_that_stays() {
+    let mut t = Terminal::new(6, 6, 100);
+    osc2254(&mut t, "a=d:i=1:y=3:h=2");
+    t.feed(b"\x1b[2;1H");
+    t.feed(TALL);
+    assert_eq!(placement_rows(&t), [(1, 3, [0, 0, 1, 3], 1)]);
+    t.screen_mut().resize(6, 7);
+    let placements = t.screen().graphics().placements();
+    assert_eq!(placements.len(), 1);
+    assert_eq!(placements[0].region, 0);
+    assert_eq!(placements[0].rows, 2);
+}
+
+#[test]
+fn a_cell_size_change_scales_the_offset_and_the_position_of_the_regions() {
+    let mut t = lettered(6, 6);
+    t.screen_mut().set_cell_size(10, 20);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=d:i=2:o=h:x=1:w=3:y=1:h=1");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    osc2254(&mut t, "a=s:i=2:d=3");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    assert_eq!(region_state(&mut t, 2), "i=2:P=3:r=7:b=1:f=0");
+    // Taller cells: the offset scales and the line stays.
+    t.screen_mut().set_cell_size(10, 40);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=14:r=26:b=1:f=0");
+    assert_eq!(region_state(&mut t, 2), "i=2:P=3:r=7:b=1:f=0");
+    assert_eq!(t.screen().scroll_regions()[0].offset(), 26);
+    // Wider cells scale the horizontal region.
+    t.screen_mut().set_cell_size(20, 40);
+    assert_eq!(region_state(&mut t, 2), "i=2:P=6:r=14:b=1:f=0");
+    // Back: the offset stays below a cell, and scrolling goes on from it.
+    t.screen_mut().set_cell_size(10, 20);
+    assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=1:f=0");
+    osc2254(&mut t, "a=s:i=1:d=7");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=14:r=6:b=1:f=0");
 }
 
 #[test]

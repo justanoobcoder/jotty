@@ -1918,7 +1918,7 @@ impl Screen {
         let size = (width.max(1), height.max(1));
         if size != self.cell_size {
             // The offsets of the regions are in pixels.
-            self.remove_scroll_regions();
+            self.rescale_scroll_regions(self.cell_size, size);
             // The pixel scroll of the view is in rows of the old height.
             self.scroll_px = 0;
         }
@@ -2117,7 +2117,7 @@ impl Screen {
         if cols == self.cols && rows == self.rows {
             return;
         }
-        self.remove_scroll_regions();
+        self.fit_scroll_regions(cols, rows);
 
         // Positions of the last printed character are stale.
         self.last_printed = None;

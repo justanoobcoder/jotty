@@ -492,12 +492,56 @@ impl Screen {
         self.scroll_region_moves
     }
 
-    /// Removes all regions, as a change of the cell size or the screen
-    /// size, which their offsets depend on, does.
+    /// Removes all regions, as a reset or a switch between the screens does.
     pub fn remove_scroll_regions(&mut self) {
         while !self.scroll_regions.is_empty() {
             self.drop_scroll_region(self.scroll_regions.len() - 1);
         }
+    }
+
+    /// The screen is about to be resized to `cols` × `rows`: the regions
+    /// that still fit stay, without what they kept, which the rows moving
+    /// or reflowing make stale; the others are removed. A region that uses
+    /// the scrollback must stay as wide as the screen.
+    pub(super) fn fit_scroll_regions(&mut self, cols: usize, rows: usize) {
+        for index in (0..self.scroll_regions.len()).rev() {
+            let region = &self.scroll_regions[index];
+            let r = region.rect;
+            let fits = r.col + r.cols <= cols
+                && r.row + r.rows <= rows
+                && (!region.scrollback || r.cols == cols);
+            if fits {
+                self.discard_scroll_region(index);
+            } else {
+                self.drop_scroll_region(index);
+            }
+        }
+    }
+
+    /// The cells change from `old` to `new` pixels: the offset and the
+    /// position of the regions scale along, as the line they are at stays.
+    pub(super) fn rescale_scroll_regions(&mut self, old: (u32, u32), new: (u32, u32)) {
+        for region in &mut self.scroll_regions {
+            let (old, new) = match region.orientation {
+                Orientation::Vertical => (old.1, new.1),
+                Orientation::Horizontal => (old.0, new.0),
+            };
+            if old == new {
+                continue;
+            }
+            let (old, new) = (i64::from(old.max(1)), i64::from(new.max(1)));
+            let offset = (region.offset as f64 * new as f64 / old as f64).round() as i64;
+            region.offset = offset.clamp(1 - new, new - 1);
+            // A position out of the range was cut, and stays so.
+            if region.position.abs() < MAX_POSITION {
+                region.position = region
+                    .line
+                    .saturating_mul(new)
+                    .saturating_sub(region.offset)
+                    .clamp(-MAX_POSITION, MAX_POSITION);
+            }
+        }
+        self.dirty = true;
     }
 
     fn scroll_region_index(&self, id: u32) -> Option<usize> {
