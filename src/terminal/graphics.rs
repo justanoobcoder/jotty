@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::grid::{Cell, Color};
 use super::icon::{self, PngError};
+use super::scroll_region::MAX_REGIONS;
 use super::sixel;
 use crate::color::Rgb;
 
@@ -492,7 +493,7 @@ pub struct Context {
     /// The cursor as (line, column).
     pub cursor: (i64, usize),
     /// Where the images that scroll regions kept begin, see [`Kept`].
-    pub kept: Vec<Kept>,
+    pub kept: KeptSet,
 }
 
 /// The line below the rectangle of a scroll region that uses the
@@ -500,12 +501,36 @@ pub struct Context {
 /// of rows it keeps after it, which are not on the screen. They live at
 /// the lines of the screen rows below the region, so what happens to those
 /// rows leaves them alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Kept {
     /// The id of the region.
     pub region: u32,
     /// The first line below its rectangle.
     pub line: i64,
+}
+
+/// The [`Kept`] of every region, without allocating: there are at most
+/// [`MAX_REGIONS`] regions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeptSet {
+    items: [Kept; MAX_REGIONS],
+    len: usize,
+}
+
+impl KeptSet {
+    /// Adds `kept`, unless the set is full.
+    pub fn push(&mut self, kept: Kept) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = kept;
+            self.len += 1;
+        }
+    }
+
+    /// The members.
+    #[must_use]
+    pub fn as_slice(&self) -> &[Kept] {
+        &self.items[..self.len]
+    }
 }
 
 /// Whether `p` is an image that a scroll region keeps out of sight.
@@ -712,6 +737,15 @@ impl Graphics {
     #[must_use]
     pub fn may_have_sixels(&self) -> bool {
         self.sixel_end != i64::MIN
+    }
+
+    /// Whether a sixel placement may reach into `lines`: a cheap test for
+    /// text written while images are in the history.
+    #[must_use]
+    pub fn may_have_sixels_in(&self, lines: &Range<i64>) -> bool {
+        // Text is mostly written below the images, which are higher up, or
+        // above all of them.
+        lines.start < self.sixel_end && lines.end > self.sixel_start
     }
 
     /// Sets the cell size in pixels, which sizes placements in cells.
@@ -1057,7 +1091,11 @@ impl Graphics {
             region: 0,
         };
         let cell = self.cell;
-        self.erase_sixels(placement.lines(cell), placement.columns(cell), &ctx.kept);
+        self.erase_sixels(
+            placement.lines(cell),
+            placement.columns(cell),
+            ctx.kept.as_slice(),
+        );
         placement.image = self.store(&Command::default(), width, height, image.pixels);
         self.push(placement);
         self.sixel_start = if self.sixel_end == i64::MIN {
@@ -1073,12 +1111,7 @@ impl Graphics {
     /// text or another sixel image written there replaces them. What is
     /// left of an image stays, in up to four pieces.
     pub fn erase_sixels(&mut self, lines: Range<i64>, columns: Range<usize>, kept: &[Kept]) {
-        // Text is mostly written below the images, which are higher up.
-        if lines.start >= self.sixel_end {
-            return;
-        }
-        // Text above all of them.
-        if lines.end <= self.sixel_start {
+        if !self.may_have_sixels_in(&lines) {
             return;
         }
         let cell = self.cell;
@@ -1157,7 +1190,7 @@ impl Graphics {
                 .map_or(0, |i| images[i].id)
         };
         // Images kept out of sight are not at the positions they have.
-        let shown = |p: &Placement| !p.is_virtual && !is_kept(p, &ctx.kept);
+        let shown = |p: &Placement| !p.is_virtual && !is_kept(p, ctx.kept.as_slice());
         let hit = |p: &Placement| match which {
             b'a' => {
                 shown(p) && p.lines(cell).start < screen.end && p.lines(cell).end > screen.start
@@ -1727,7 +1760,7 @@ mod tests {
             top: 0,
             rows: 24,
             cursor: (0, 0),
-            kept: Vec::new(),
+            kept: KeptSet::default(),
         }
     }
 
@@ -1792,6 +1825,30 @@ mod tests {
             cursor: (line, 0),
             ..ctx()
         }
+    }
+
+    #[test]
+    fn a_kept_set_holds_one_per_region_and_no_more() {
+        let mut set = KeptSet::default();
+        assert!(set.as_slice().is_empty());
+        for region in 1..=MAX_REGIONS as u32 + 2 {
+            set.push(Kept {
+                region,
+                line: i64::from(region),
+            });
+        }
+        let regions: Vec<u32> = set.as_slice().iter().map(|k| k.region).collect();
+        assert_eq!(regions, (1..=MAX_REGIONS as u32).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn text_is_only_looked_for_over_sixels_where_they_may_be() {
+        let mut g = Graphics::default();
+        assert!(!g.may_have_sixels_in(&(0..1)));
+        g.place_sixel(sixel_image(), &sixel_ctx(10));
+        assert!(g.may_have_sixels_in(&(10..11)));
+        assert!(!g.may_have_sixels_in(&(0..1)));
+        assert!(!g.may_have_sixels_in(&(500..501)));
     }
 
     #[test]

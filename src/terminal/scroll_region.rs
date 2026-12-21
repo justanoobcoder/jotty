@@ -20,11 +20,11 @@ use std::ops::RangeInclusive;
 use std::{mem, slice};
 
 use super::Screen;
-use super::graphics::{Kept, RegionWindow};
+use super::graphics::{Kept, KeptSet, RegionWindow};
 use super::grid::{Cell, Flags};
 
 /// How many regions can be defined at a time.
-const MAX_REGIONS: usize = 4;
+pub(super) const MAX_REGIONS: usize = 4;
 /// The range of positions (`P`).
 const MAX_POSITION: i64 = 2_147_483_647;
 /// Scrolling by more pixels than this is the same as scrolling by this.
@@ -812,16 +812,16 @@ impl Screen {
 
     /// Where the images that the regions using the scrollback keep after
     /// them begin.
-    pub(super) fn kept_images(&self) -> Vec<Kept> {
+    pub(super) fn kept_images(&self) -> KeptSet {
         let line = self.top_line();
-        self.scroll_regions
-            .iter()
-            .filter(|r| r.scrollback)
-            .map(|r| Kept {
+        let mut kept = KeptSet::default();
+        for r in self.scroll_regions.iter().filter(|r| r.scrollback) {
+            kept.push(Kept {
                 region: r.id,
                 line: line + (r.rect.row + r.rect.rows) as i64,
-            })
-            .collect()
+            });
+        }
+        kept
     }
 
     /// Deletes the images kept after `region`, which uses the scrollback,

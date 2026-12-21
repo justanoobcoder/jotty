@@ -2109,9 +2109,12 @@ impl Screen {
             return;
         }
         let line = self.top_line() + row as i64;
+        if !self.graphics().may_have_sixels_in(&(line..line + 1)) {
+            return;
+        }
         let kept = self.kept_images();
         self.graphics_mut()
-            .erase_sixels(line..line + 1, start..end, &kept);
+            .erase_sixels(line..line + 1, start..end, kept.as_slice());
     }
 
     // ---- Resizing -------------------------------------------------------
@@ -2333,7 +2336,7 @@ impl Screen {
             let n = n.min(bottom + 1 - top) as i64;
             let kept = self.kept_images();
             self.graphics_mut()
-                .scroll(line + top as i64, line + bottom as i64, n, &kept);
+                .scroll(line + top as i64, line + bottom as i64, n, kept.as_slice());
         }
         self.move_prompt_end(top, bottom, -(n.min(bottom + 1 - top) as isize));
         if keep && scrolled_view {
@@ -2382,7 +2385,7 @@ impl Screen {
         let n = n.clamp(-((bottom + 1 - top) as i64), (bottom + 1 - top) as i64);
         let kept = self.kept_images();
         self.graphics_mut()
-            .scroll(line + top as i64, line + bottom as i64, n, &kept);
+            .scroll(line + top as i64, line + bottom as i64, n, kept.as_slice());
     }
 
     // ---- Editing --------------------------------------------------------------
