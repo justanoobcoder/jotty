@@ -4646,6 +4646,22 @@ fn an_image_a_scrollback_region_kept_leaves_it_when_the_screen_scrolls_it_into_t
     assert_eq!(t.screen().graphics().placements().len(), 1);
 }
 
+#[test]
+fn an_image_a_scrollback_region_kept_leaves_it_when_part_of_it_goes_into_the_history() {
+    let mut t = terminal_with_a_kept_image(TALL);
+    // The image comes back into the region, and line feeds scroll the first
+    // row of it into the history.
+    osc2254(&mut t, "a=s:i=1:d=20");
+    t.feed(b"\x1b[6;1H\n\n\n");
+    let top = t.screen().grid().scrolled as i64;
+    let p = t.screen().graphics().placements()[0];
+    assert!(p.line < top && p.line + i64::from(p.rows) > top);
+    assert_eq!(p.region, 0);
+    // Discarding what the region kept leaves all of it.
+    osc2254(&mut t, "a=r:i=1");
+    assert_eq!(t.screen().graphics().placements()[0].rows, 3);
+}
+
 /// A 6×6 screen with a region on rows 1 to 3 that uses the scrollback,
 /// and `image` placed in its last row and kept after it, at the screen's
 /// fourth row, by pulling a row back from the history.

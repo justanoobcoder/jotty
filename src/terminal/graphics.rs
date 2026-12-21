@@ -1335,7 +1335,7 @@ impl Graphics {
     /// After the rows kept after the rectangle of the scroll region `id`,
     /// which uses the scrollback, changed: the placements that moved with
     /// it and are past `window.kept` are deleted, and those that went into
-    /// the history move with the rows alone.
+    /// the history, even in part, move with the rows alone.
     pub fn settle_scrollback_region(&mut self, id: u32, window: &RegionWindow) {
         let cell = self.cell;
         let before = self.placements.len();
@@ -1347,7 +1347,7 @@ impl Graphics {
             if along.start >= window.kept.end {
                 return false;
             }
-            if along.end <= window.along.start {
+            if along.start < window.along.start {
                 p.region = 0;
             }
             true

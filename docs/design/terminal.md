@@ -73,7 +73,7 @@ again).
   the rows: they lie at the lines of the screen rows below the region
   without being shown, so text, margin scrolls and the delete commands
   that go by position leave them alone (`Kept`), and they go with the
-  rows when the screen scrolls them into the history. Each move of cells is logged (`RegionMove`: lines and
+  rows when the screen scrolls them, even in part, into the history. Each move of cells is logged (`RegionMove`: lines and
   columns of the rectangle in screen lines, the distance, and `scrolled`
   before and after, since a region that uses the scrollback also moves what
   is in the history); `Screen::take_region_moves()` hands the log over, and
