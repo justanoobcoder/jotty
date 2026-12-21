@@ -292,11 +292,12 @@ fn cut_sixels(
     lines: &Range<i64>,
     columns: &Range<usize>,
     cell: (u32, u32),
+    out_of_sight: &[Kept],
 ) -> bool {
     let mut kept = Vec::with_capacity(placements.len() + 3);
     let mut cut = false;
     for p in placements.drain(..) {
-        if !overlaps_sixel(&p, lines, columns, cell) {
+        if !overlaps_sixel(&p, lines, columns, cell) || is_kept(&p, out_of_sight) {
             kept.push(p);
             continue;
         }
@@ -364,7 +365,7 @@ fn recut(
         open.retain(|(run, first)| {
             let goes_on = runs.contains(run);
             if !goes_on {
-                cut_sixels(&mut kept, &(*first..line), run, cell);
+                cut_sixels(&mut kept, &(*first..line), run, cell, &[]);
             }
             goes_on
         });
@@ -375,7 +376,7 @@ fn recut(
         }
     }
     for (run, first) in open {
-        cut_sixels(&mut kept, &(first..lines.end), &run, cell);
+        cut_sixels(&mut kept, &(first..lines.end), &run, cell, &[]);
     }
     kept
 }
@@ -490,6 +491,29 @@ pub struct Context {
     pub rows: usize,
     /// The cursor as (line, column).
     pub cursor: (i64, usize),
+    /// Where the images that scroll regions kept begin, see [`Kept`].
+    pub kept: Vec<Kept>,
+}
+
+/// The line below the rectangle of a scroll region that uses the
+/// scrollback: the placements moving with it that are there are the images
+/// of rows it keeps after it, which are not on the screen. They live at
+/// the lines of the screen rows below the region, so what happens to those
+/// rows leaves them alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    /// The id of the region.
+    pub region: u32,
+    /// The first line below its rectangle.
+    pub line: i64,
+}
+
+/// Whether `p` is an image that a scroll region keeps out of sight.
+fn is_kept(p: &Placement, kept: &[Kept]) -> bool {
+    p.region != 0
+        && kept
+            .iter()
+            .any(|k| k.region == p.region && p.line >= k.line)
 }
 
 /// What the screen must do after a command.
@@ -1029,7 +1053,7 @@ impl Graphics {
             region: 0,
         };
         let cell = self.cell;
-        self.erase_sixels(placement.lines(cell), placement.columns(cell));
+        self.erase_sixels(placement.lines(cell), placement.columns(cell), &ctx.kept);
         placement.image = self.store(&Command::default(), width, height, image.pixels);
         self.push(placement);
         self.sixel_start = if self.sixel_end == i64::MIN {
@@ -1044,7 +1068,7 @@ impl Graphics {
     /// Cuts the cells in `lines` × `columns` out of the sixel images, as
     /// text or another sixel image written there replaces them. What is
     /// left of an image stays, in up to four pieces.
-    pub fn erase_sixels(&mut self, lines: Range<i64>, columns: Range<usize>) {
+    pub fn erase_sixels(&mut self, lines: Range<i64>, columns: Range<usize>, kept: &[Kept]) {
         // Text is mostly written below the images, which are higher up.
         if lines.start >= self.sixel_end {
             return;
@@ -1062,7 +1086,7 @@ impl Graphics {
                 end = end.max(p.lines(cell).end);
                 start = start.min(p.line);
             }
-            if overlaps_sixel(p, &lines, &columns, cell) {
+            if overlaps_sixel(p, &lines, &columns, cell) && !is_kept(p, kept) {
                 hit = true;
                 break;
             }
@@ -1072,7 +1096,7 @@ impl Graphics {
             self.sixel_start = start;
             return;
         }
-        let cut = cut_sixels(&mut self.placements, &lines, &columns, cell);
+        let cut = cut_sixels(&mut self.placements, &lines, &columns, cell, kept);
         let excess = self.placements.len().saturating_sub(MAX_PLACEMENTS);
         self.placements.drain(..excess);
         self.sixel_end = self
@@ -1128,11 +1152,11 @@ impl Graphics {
                 .binary_search_by_key(&uid, |i| i.uid)
                 .map_or(0, |i| images[i].id)
         };
+        // Images kept out of sight are not at the positions they have.
+        let shown = |p: &Placement| !p.is_virtual && !is_kept(p, &ctx.kept);
         let hit = |p: &Placement| match which {
             b'a' => {
-                !p.is_virtual
-                    && p.lines(cell).start < screen.end
-                    && p.lines(cell).end > screen.start
+                shown(p) && p.lines(cell).start < screen.end && p.lines(cell).end > screen.start
             }
             b'i' => {
                 cmd.id != 0
@@ -1140,11 +1164,9 @@ impl Graphics {
                     && (cmd.placement == 0 || p.id == cmd.placement)
             }
             b'n' => Some(p.image) == newest && (cmd.placement == 0 || p.id == cmd.placement),
-            b'c' => !p.is_virtual && p.covers(ctx.cursor, cell),
-            b'p' => !p.is_virtual && p.covers(at(cmd.source[0], cmd.source[1]), cell),
-            b'q' => {
-                !p.is_virtual && p.z == cmd.z && p.covers(at(cmd.source[0], cmd.source[1]), cell)
-            }
+            b'c' => shown(p) && p.covers(ctx.cursor, cell),
+            b'p' => shown(p) && p.covers(at(cmd.source[0], cmd.source[1]), cell),
+            b'q' => shown(p) && p.z == cmd.z && p.covers(at(cmd.source[0], cmd.source[1]), cell),
             b'r' => {
                 let id = id_of(p.image);
                 id != 0 && (cmd.source[0]..=cmd.source[1]).contains(&id)
@@ -1152,9 +1174,9 @@ impl Graphics {
             b'x' => {
                 let (cols, _) = p.size_in_cells(cell);
                 let col = (cmd.source[0] as usize).saturating_sub(1);
-                !p.is_virtual && (p.col..p.col + cols as usize).contains(&col)
+                shown(p) && (p.col..p.col + cols as usize).contains(&col)
             }
-            b'y' => !p.is_virtual && p.lines(cell).contains(&at(1, cmd.source[1]).0),
+            b'y' => shown(p) && p.lines(cell).contains(&at(1, cmd.source[1]).0),
             b'z' => !p.is_virtual && p.z == cmd.z,
             _ => false,
         };
@@ -1191,8 +1213,9 @@ impl Graphics {
 
     /// Moves the placements whose top row is in `top..=bottom` up by `n`
     /// rows (down when negative), as when that region scrolls, dropping
-    /// those that leave it.
-    pub fn scroll(&mut self, top: i64, bottom: i64, n: i64) {
+    /// those that leave it, except the images that regions keep out of
+    /// sight.
+    pub fn scroll(&mut self, top: i64, bottom: i64, n: i64, kept: &[Kept]) {
         let cell = self.cell;
         // Placements move up when `n` is positive.
         self.sixel_start = i64::MIN;
@@ -1201,7 +1224,7 @@ impl Graphics {
         }
         let before = self.placements.len();
         self.placements.retain_mut(|p| {
-            if p.is_virtual || !(top..=bottom).contains(&p.line) {
+            if p.is_virtual || !(top..=bottom).contains(&p.line) || is_kept(p, kept) {
                 return true;
             }
             p.line -= n;
@@ -1700,6 +1723,7 @@ mod tests {
             top: 0,
             rows: 24,
             cursor: (0, 0),
+            kept: Vec::new(),
         }
     }
 
@@ -1770,12 +1794,12 @@ mod tests {
     fn text_above_a_sixel_image_leaves_it_and_moving_it_up_is_noticed() {
         let mut g = Graphics::default();
         g.place_sixel(sixel_image(), &sixel_ctx(10));
-        g.erase_sixels(0..1, 0..1);
-        g.erase_sixels(0..1, 0..1);
+        g.erase_sixels(0..1, 0..1, &[]);
+        g.erase_sixels(0..1, 0..1, &[]);
         assert_eq!(g.placements.len(), 1);
         // The image moves up under the text.
-        g.scroll(0, 23, 9);
-        g.erase_sixels(1..2, 0..1);
+        g.scroll(0, 23, 9, &[]);
+        g.erase_sixels(1..2, 0..1, &[]);
         assert!(g.placements.iter().all(|p| p.lines(g.cell).start != 1));
         let covered: i64 = g
             .placements
@@ -1789,9 +1813,9 @@ mod tests {
     fn text_above_a_sixel_image_pulled_up_by_a_shift_is_noticed() {
         let mut g = Graphics::default();
         g.place_sixel(sixel_image(), &sixel_ctx(10));
-        g.erase_sixels(0..1, 0..1);
+        g.erase_sixels(0..1, 0..1, &[]);
         g.shift(0, -9);
-        g.erase_sixels(1..2, 0..1);
+        g.erase_sixels(1..2, 0..1, &[]);
         let covered: i64 = g
             .placements
             .iter()
@@ -2031,9 +2055,9 @@ mod tests {
         run(&mut g, "a=T,i=1,f=24,s=1,v=1;AAAA");
         g.shift(0, 3);
         assert_eq!(g.placements()[0].line, 3);
-        g.scroll(2, 5, 1);
+        g.scroll(2, 5, 1, &[]);
         assert_eq!(g.placements()[0].line, 2);
-        g.scroll(2, 5, 1);
+        g.scroll(2, 5, 1, &[]);
         assert!(g.placements().is_empty());
     }
 

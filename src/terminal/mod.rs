@@ -2081,6 +2081,7 @@ impl Screen {
                 top + self.cursor.row as i64,
                 self.cursor.col.min(self.cols - 1),
             ),
+            kept: self.kept_images(),
         }
     }
 
@@ -2104,7 +2105,9 @@ impl Screen {
             return;
         }
         let line = self.top_line() + row as i64;
-        self.graphics_mut().erase_sixels(line..line + 1, start..end);
+        let kept = self.kept_images();
+        self.graphics_mut()
+            .erase_sixels(line..line + 1, start..end, &kept);
     }
 
     // ---- Resizing -------------------------------------------------------
@@ -2324,8 +2327,9 @@ impl Screen {
             self.settle_scrollback_regions();
         } else {
             let n = n.min(bottom + 1 - top) as i64;
+            let kept = self.kept_images();
             self.graphics_mut()
-                .scroll(line + top as i64, line + bottom as i64, n);
+                .scroll(line + top as i64, line + bottom as i64, n, &kept);
         }
         self.move_prompt_end(top, bottom, -(n.min(bottom + 1 - top) as isize));
         if keep && scrolled_view {
@@ -2372,8 +2376,9 @@ impl Screen {
     fn scroll_graphics(&mut self, top: usize, bottom: usize, n: i64) {
         let line = self.top_line();
         let n = n.clamp(-((bottom + 1 - top) as i64), (bottom + 1 - top) as i64);
+        let kept = self.kept_images();
         self.graphics_mut()
-            .scroll(line + top as i64, line + bottom as i64, n);
+            .scroll(line + top as i64, line + bottom as i64, n, &kept);
     }
 
     // ---- Editing --------------------------------------------------------------
