@@ -177,7 +177,7 @@ struct Search {
 
 impl Search {
     /// Follows the text over the `steps` output took it. A match that a
-    /// region moved only a part of, or out of its rectangle, is gone.
+    /// region cut, moved only a part of or out of its rectangle is dropped.
     fn follow_output(&mut self, steps: FollowSteps<'_>, screen: &Screen) {
         for step in steps.clone() {
             match step {
@@ -185,11 +185,9 @@ impl Search {
                 Follow::Move(mv) => self.origin = selection::land(self.origin, mv),
             }
         }
-        if let Some((start, end)) = self.found {
-            let mut found = Selection::span(start, end, Unit::Fixed);
-            self.found = found
-                .follow_output(screen, &selection::LiveRows::default(), steps)
-                .then(|| found.range());
+        if let Some(found) = self.found {
+            self.found =
+                selection::follow_span(screen, found, &selection::LiveRows::default(), steps);
         }
     }
 
@@ -6854,6 +6852,19 @@ mod tests {
         assert_eq!(found, Some((at(0, 0), at(0, 2))));
         // A match whose row went out of it is gone.
         let (_, found) = followed("y=3:h=3", "d=20", at(5, 5), (at(2, 0), at(2, 2)));
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_search_match_a_region_cuts_is_dropped() {
+        let at = |line, col| Point { line, col };
+        // A match over two rows, the second of which the region takes along
+        // while the first stays, is not kept as a shorter one.
+        let (_, found) = followed("y=4:h=2", "d=20", at(5, 5), (at(2, 1), at(3, 1)));
+        assert_eq!(found, None);
+        let (_, found) = followed("y=3:h=2", "d=20", at(5, 5), (at(2, 1), at(3, 1)));
+        assert_eq!(found, None);
+        let (_, found) = followed("y=3:h=3", "d=20", at(5, 5), (at(1, 1), at(3, 1)));
         assert_eq!(found, None);
     }
 
