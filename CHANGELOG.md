@@ -3,12 +3,30 @@ CHANGELOG
 
 ## Unreleased
 
+## 2.7.0
+
 ### Features
 
 - Scrolling the history with a mouse wheel glides smoothly instead of jumping three lines. Turn it off with `terminal.smooth_scroll = false`
 - Scrolling the history with a touchpad moves smoothly instead of a whole line at a time
 - Programs can ask for kitty's detailed mouse events, with pixel positions, click counts, button state and smooth scrolling
 - Programs can scroll parts of the screen smoothly, by pixels, with kitty's smooth scrolling protocol
+
+### Fixes
+
+- Scrolling back smoothly no longer jumps while output keeps arriving, a wheel glide no longer stalls before it ends, and typing ends it and goes back to the bottom
+- While the history is scrolled by part of a line, clicks, search highlights and the input method's popup line up with the text again
+- Selections, the vi cursor, search matches, hints and file marks move with the text a smooth scrolling region moves, and go away when the program changes that text
+- Images in a smooth scrolling region move with it, are cut at its edges instead of deleted, and are no longer lost or damaged when the region or the rows next to it scroll
+- Smooth scrolling regions keep their place when the window is resized, the font size changes or the view is scrolled back, and clicks in them go to the cell under the pointer
+- Clearing the scrollback no longer clears what a smooth scrolling region keeps on the screen
+- An image cut down to nothing by a smooth scrolling region no longer crashes jotty
+- Detailed mouse events report entering, leaving and button releases in a consistent order
+
+### Performance
+
+- The CPU renderer moves the rows it already drew when the text scrolls, from output or smooth scrolling, and paints only the new ones
+- Smooth scrolling regions and detailed mouse events take less work to draw and report
 
 ## 2.6.0
 
