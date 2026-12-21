@@ -4,6 +4,8 @@
 //! lines are in the scrollback history. Scrolling the view therefore does
 //! not move a selection; new output clears it.
 
+use std::ops::Range;
+
 use crate::terminal::scroll_region::{Follow, FollowSteps, RegionMove};
 use crate::terminal::{Cell, Flags, Screen};
 
@@ -36,11 +38,21 @@ pub(crate) fn row_hash(screen: &Screen, line: isize) -> Option<u64> {
 /// [`Selection::live_rows`].
 #[derive(Debug, Clone, Default)]
 pub struct LiveRows {
-    /// A fingerprint of each selected row, by line.
-    rows: Vec<(isize, u64)>,
-    /// The line, column and character of each cell of the selected rows
-    /// that a region may move.
-    cells: Vec<(isize, usize, char)>,
+    /// A fingerprint of each selected row.
+    rows: Vec<LiveRow>,
+    /// The characters of the cells of the rows that a region may move,
+    /// row after row.
+    chars: Vec<char>,
+}
+
+/// A selected row before output.
+#[derive(Debug, Clone)]
+struct LiveRow {
+    line: isize,
+    hash: u64,
+    /// Where the characters of the row's cells are in [`LiveRows::chars`],
+    /// when a region reached the row.
+    cells: Option<Range<usize>>,
 }
 
 /// Whether the cell that was at `(line, col)` with the character `c` still
@@ -54,17 +66,10 @@ fn cell_kept(
     c: char,
     steps: FollowSteps<'_>,
 ) -> bool {
-    // Where the cell's row is, which regions don't move.
-    let mut row = line;
-    let mut moved = false;
     for step in steps {
         match step {
-            Follow::Scroll(lines) => {
-                row -= lines;
-                line -= lines;
-            }
+            Follow::Scroll(lines) => line -= lines,
             Follow::Move(mv) => {
-                moved |= mv.lines.contains(&row);
                 if mv.contains(line, col) {
                     let to_line = line.saturating_add(mv.down);
                     let to_col = col.saturating_add_signed(mv.right);
@@ -76,10 +81,9 @@ fn cell_kept(
             }
         }
     }
-    !moved
-        || screen
-            .row_at(line)
-            .is_some_and(|r| r.cells().get(col).map_or(' ', |cell| cell.c) == c)
+    screen
+        .row_at(line)
+        .is_some_and(|r| r.cells().get(col).map_or(' ', |cell| cell.c) == c)
 }
 
 /// A cell position in screen lines (see the module docs).
@@ -301,36 +305,39 @@ impl Selection {
         }
     }
 
-    /// A fingerprint of each selected row on the live screen, by line, to
-    /// tell later whether output changed the selected text. Where a region
-    /// may move cells it also takes one of each cell of the row, as moved
-    /// cells are told apart by where they went.
-    #[must_use]
-    pub fn live_rows(&self, screen: &Screen) -> LiveRows {
+    /// A fingerprint of each selected row on the live screen, to tell later
+    /// whether output changed the selected text, written to `live` (whose
+    /// buffers are reused). Where a region may move cells it also takes the
+    /// characters of the row's cells, as moved cells are told apart by where
+    /// they went.
+    pub fn live_rows(&self, screen: &Screen, live: &mut LiveRows) {
+        live.rows.clear();
+        live.chars.clear();
         let (start, end) = self.range();
         let lines = start.line.max(0)..=end.line.min(screen.rows() as isize - 1);
-        let mut live = LiveRows::default();
+        let regions = screen.scroll_regions();
         for line in lines {
             let Some(hash) = row_hash(screen, line) else {
                 continue;
             };
-            live.rows.push((line, hash));
-            if screen.scroll_regions().iter().any(|r| r.reaches(line))
+            let mut cells = None;
+            if regions.iter().any(|r| r.reaches(line))
                 && let Some(row) = screen.row_at(line)
             {
-                let cells = row.cells();
-                live.cells
-                    .extend(cells.iter().enumerate().map(|(col, c)| (line, col, c.c)));
+                let first = live.chars.len();
+                live.chars.extend(row.cells().iter().map(|c| c.c));
+                cells = Some(first..live.chars.len());
             }
+            live.rows.push(LiveRow { line, hash, cells });
         }
-        live
     }
 
     /// Updates the selection after output, given the `live_rows` from
     /// before it and the `steps` the text took: scrolls into the history
     /// and cells that regions moved. The selection follows its rows; it is
     /// dropped (`false`) when selected text changed (also where a region
-    /// moved cells: they are compared where they went), scrolled out of the
+    /// moved cells: they are compared where they went, and a row that a
+    /// region only reached with the output can't be), scrolled out of the
     /// history, or a region moved only a part of it (see `follow_move`).
     pub fn follow_output(
         &mut self,
@@ -348,24 +355,31 @@ impl Selection {
                 }
             }
         }
-        screen.row_at(self.range().0.line).is_some()
-            && before.rows.iter().all(|&(line, hash)| {
-                let mut line = line;
-                for step in steps.clone() {
-                    match step {
-                        Follow::Scroll(lines) => line -= lines,
-                        // The cells of what a region moved are compared
-                        // below, where they went.
-                        Follow::Move(mv) if mv.lines.contains(&line) => return true,
-                        Follow::Move(_) => {}
-                    }
+        if screen.row_at(self.range().0.line).is_none() {
+            return false;
+        }
+        before.rows.iter().all(|row| {
+            let mut line = row.line;
+            let mut moved = false;
+            for step in steps.clone() {
+                match step {
+                    Follow::Scroll(lines) => line -= lines,
+                    Follow::Move(mv) => moved |= mv.lines.contains(&line),
                 }
-                row_hash(screen, line) == Some(hash)
+            }
+            if !moved {
+                return row_hash(screen, line) == Some(row.hash);
+            }
+            // The cells of what a region moved are compared where they
+            // went. Without them (the region came with the output) there
+            // is nothing to compare.
+            row.cells.as_ref().is_some_and(|cells| {
+                before.chars[cells.clone()]
+                    .iter()
+                    .enumerate()
+                    .all(|(col, &c)| cell_kept(screen, (row.line, col), c, steps.clone()))
             })
-            && before
-                .cells
-                .iter()
-                .all(|&(line, col, c)| cell_kept(screen, (line, col), c, steps.clone()))
+        })
     }
 
     /// Follows the cells a region moved, on a screen `width` columns wide.
@@ -703,7 +717,7 @@ mod tests {
         let mut t = Terminal::new(10, 3, 10);
         t.feed(b"one\r\ntwo\r\n");
         let mut s = Selection::word(t.screen(), p(1, 0), DEFAULT_WORD_DELIMITERS).unwrap();
-        let before = s.live_rows(t.screen());
+        let before = live(&s, t.screen());
         let scrolled = t.screen().grid().scrolled;
         t.feed(b"x\r\ny\r\n");
         let delta = (t.screen().grid().scrolled - scrolled) as isize;
@@ -718,12 +732,12 @@ mod tests {
         let mut t = Terminal::new(10, 3, 10);
         t.feed(b"one\r\ntwo");
         let mut s = Selection::word(t.screen(), p(1, 0), DEFAULT_WORD_DELIMITERS).unwrap();
-        let before = s.live_rows(t.screen());
+        let before = live(&s, t.screen());
         t.feed(b"\rTWO");
         assert!(!s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, 0)));
         // Output elsewhere keeps it.
         let mut s = Selection::word(t.screen(), p(0, 0), DEFAULT_WORD_DELIMITERS).unwrap();
-        let before = s.live_rows(t.screen());
+        let before = live(&s, t.screen());
         t.feed(b"!");
         assert!(s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, 0)));
     }
@@ -733,7 +747,7 @@ mod tests {
         let mut t = Terminal::new(10, 2, 1);
         t.feed(b"one\r\n");
         let mut s = Selection::word(t.screen(), p(0, 0), DEFAULT_WORD_DELIMITERS).unwrap();
-        let before = s.live_rows(t.screen());
+        let before = live(&s, t.screen());
         t.feed(b"a\r\nb\r\nc\r\n");
         assert!(!s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, 3)));
     }
@@ -794,6 +808,12 @@ mod tests {
         assert_eq!(s.text(t.screen()), "a中b");
     }
 
+    fn live(s: &Selection, screen: &Screen) -> LiveRows {
+        let mut live = LiveRows::default();
+        s.live_rows(screen, &mut live);
+        live
+    }
+
     /// A screen of rows "row0" to "row5".
     fn rows_terminal() -> Terminal {
         let mut t = Terminal::new(6, 6, 100);
@@ -806,7 +826,7 @@ mod tests {
     /// Feeds `output` and follows `s` over it, as the window does after
     /// output: whether the selection is kept.
     fn follow_bytes(t: &mut Terminal, s: &mut Selection, output: &str) -> bool {
-        let before = s.live_rows(t.screen());
+        let before = live(s, t.screen());
         let scrolled = t.screen().grid().scrolled;
         t.feed(output.as_bytes());
         let mut moves = Vec::new();
@@ -846,6 +866,19 @@ mod tests {
         // And back down.
         assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=-20"));
         assert_eq!(s.range(), (p(3, 0), p(3, 3)));
+    }
+
+    #[test]
+    fn a_selection_in_a_region_that_came_with_the_output_is_dropped_when_the_output_changes_its_text()
+     {
+        let mut t = rows_terminal();
+        let mut s = Selection::word(t.screen(), p(3, 1), DEFAULT_WORD_DELIMITERS).unwrap();
+        // One read defines the region, scrolls it and writes over row 3.
+        assert!(!follow_bytes(
+            &mut t,
+            &mut s,
+            "\x1b]2254;a=d:i=1:y=3:h=3\x1b\\\x1b]2254;a=s:i=1:d=20\x1b\\\x1b[3;1HXXXX"
+        ));
     }
 
     #[test]

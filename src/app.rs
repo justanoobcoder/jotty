@@ -603,6 +603,9 @@ struct TermWindow {
     /// The moves regions made in the output being handled, kept to reuse
     /// its room.
     region_moves: Vec<RegionMove>,
+    /// The buffers of the selected rows' fingerprints, kept to reuse their
+    /// room between reads.
+    live_rows: selection::LiveRows,
 
     /// Window size in logical pixels and the scale factor, which is
     /// fractional with wp-fractional-scale.
@@ -1093,6 +1096,7 @@ impl TermWindow {
             decode_jobs: 0,
             pty_writer: None,
             region_moves: Vec::new(),
+            live_rows: selection::LiveRows::default(),
             size,
             scale: 1.0,
             viewport,
@@ -1628,12 +1632,16 @@ impl TermWindow {
     }
 
     /// What output may move, from before it came.
-    fn before_output(&self) -> BeforeOutput {
+    fn before_output(&mut self) -> BeforeOutput {
         let screen = self.term.screen();
         BeforeOutput {
             scrolled: screen.grid().scrolled,
             alt: screen.is_alt_screen(),
-            selected: self.selection.map(|s| s.live_rows(screen)),
+            selected: self.selection.map(|s| {
+                let mut rows = std::mem::take(&mut self.live_rows);
+                s.live_rows(screen, &mut rows);
+                rows
+            }),
             marked: self.file_marks.live_rows(screen),
         }
     }
@@ -1731,6 +1739,7 @@ impl TermWindow {
             let steps = FollowSteps::new(moves, scrolled_before, screen.grid().scrolled);
             if let (Some(selection), Some(rows)) = (&mut self.selection, selected) {
                 let keep = same_buffer && selection.follow_output(screen, &rows, steps.clone());
+                self.live_rows = rows;
                 if !keep {
                     self.selection = None;
                     self.selecting = false;
