@@ -611,6 +611,31 @@ impl Screen {
         }
     }
 
+    /// Deletes the images kept after `region`, which uses the scrollback,
+    /// that are past the rows it keeps.
+    fn settle_scrollback_images(&mut self, region: &ScrollRegion) {
+        if self.graphics().placements().is_empty() {
+            return;
+        }
+        let window = self.region_window(region);
+        self.graphics_mut()
+            .settle_scrollback_region(region.id, &window);
+    }
+
+    /// Makes the newest image placed move with the region it lies in, if
+    /// any, as it would at the region's next scroll. Regions that use the
+    /// scrollback leave their images with the rows.
+    pub(super) fn adopt_new_placement(&mut self) {
+        for index in 0..self.scroll_regions.len() {
+            let region = &self.scroll_regions[index];
+            if region.scrollback {
+                continue;
+            }
+            let (id, window) = (region.id, self.region_window(region));
+            self.graphics_mut().adopt_newest(id, &window);
+        }
+    }
+
     /// Frees the images that moved with `region` from it.
     fn release_region_images(&mut self, region: &ScrollRegion) {
         if self.graphics().placements().is_empty() {
@@ -668,6 +693,10 @@ impl Screen {
                     region.line = region.line.saturating_add(n as i64);
                     region.offset = region.offset.max(0);
                     self.dirty = true;
+                    // The images of the rows kept after it go with them.
+                    let region = self.scroll_regions.remove(index);
+                    self.settle_scrollback_images(&region);
+                    self.scroll_regions.insert(index, region);
                 }
                 _ => self.discard_scroll_region(index),
             }
@@ -817,6 +846,7 @@ impl Screen {
         }
         if region.scrollback {
             region.pulled = region.pulled.min(self.primary.history.len());
+            self.settle_scrollback_images(region);
         } else {
             let window = self.region_window(region);
             // Images can be taller than the window, so they move the whole
@@ -899,13 +929,21 @@ impl Screen {
     }
 
     /// Like `shift_lines` for a region at the top of the main screen, as
-    /// wide as it, whose rows go into the scrollback.
+    /// wide as it, whose rows go into the scrollback. The images of rows
+    /// that leave it at the bottom stay with the region, kept after it with
+    /// the rows, up to its capacity.
     fn shift_scrollback_region(&mut self, region: &mut ScrollRegion, m: usize, up: bool) {
         let len = region.len();
         let bottom = len - 1;
         let template = self.cursor.template;
         if up {
+            let top = self.top_line();
             self.scroll_within(bottom, |screen| screen.scroll_up(m));
+            // The rows kept after the region keep their lines, which
+            // scrolling the screen moved.
+            let scrolled = self.top_line() - top;
+            let beyond = top + len as i64 + scrolled;
+            self.graphics_mut().shift_kept(region.id, beyond, -scrolled);
             region.pulled = (region.pulled + m).min(self.primary.max_history);
             for i in 0..m {
                 if let Some(line) = region.after.pop_front() {
@@ -919,12 +957,15 @@ impl Screen {
             if region.pulled > 0 {
                 let line = self.top_line();
                 // The row at the bottom of the region leaves it, with its images.
-                let leaving = line + bottom as i64;
+                let leaving_line = line + bottom as i64;
+                self.graphics_mut().tag_tops(region.id, leaving_line);
                 // `pulled` is at most the history's rows.
-                self.graphics_mut().clear_tops(leaving);
                 if self.grid_mut().scroll_down_from_history(bottom, &template) {
                     region.pulled -= 1;
-                    self.graphics_mut().shift(line + bottom as i64 + 1, -1);
+                    // The rows below the region stay on the screen, the
+                    // kept ones keep their lines.
+                    self.graphics_mut()
+                        .shift_outside(leaving_line + 1, -1, region.id);
                     self.move_prompt_end(0, bottom, 1);
                     // The view keeps its lines: the history is a row shorter.
                     self.display_offset = self.display_offset.saturating_sub(1);
@@ -933,6 +974,8 @@ impl Screen {
                 }
                 region.pulled = 0;
             }
+            let leaving_line = self.top_line() + bottom as i64;
+            self.graphics_mut().keep_leaving(region.id, leaving_line);
             self.scroll_within(bottom, |screen| screen.scroll_down(1));
         }
         region.keep_after(leaving);

@@ -207,6 +207,66 @@ impl Placement {
     }
 }
 
+impl Placement {
+    /// Cuts the placement to `lines` × `columns`, keeping the scale of the
+    /// image. Returns false when nothing of it is inside.
+    fn cut(&mut self, lines: Range<i64>, columns: Range<i64>, cell: (u32, u32)) -> bool {
+        // One axis: where the placement starts and how long it is, in pixels
+        // of the grid; the cut as cells; the source range; the number of
+        // cells it was given (0: derived from the size or the other axis).
+        // Returns the first cell, the pixel offset in it, the new source
+        // range and the number of cells, 0 when it stays derived.
+        fn axis(
+            (start, size): (f64, f64),
+            cut: &Range<i64>,
+            unit: f64,
+            (source, source_size): (u32, u32),
+            given: u32,
+        ) -> Option<(i64, u32, [u32; 2], u32)> {
+            let (a, b) = (cut.start as f64 * unit, cut.end as f64 * unit);
+            let (p, q) = (start.max(a), (start + size).min(b));
+            if q <= p {
+                return None;
+            }
+            let scale = f64::from(source_size) / size;
+            let skipped = (((p - start) * scale).round() as u32).min(source_size - 1);
+            let kept = (((q - p) * scale).round() as u32).clamp(1, source_size - skipped);
+            let first = (p / unit).floor() as i64;
+            let offset = (p - first as f64 * unit).round() as u32;
+            // The end is at a cell edge when the cut made it, or when the
+            // number of cells was given.
+            let count = if given > 0 || b < start + size - 1e-3 {
+                ((q / unit - 1e-6).ceil() as i64 - first).max(1) as u32
+            } else {
+                0
+            };
+            Some((first, offset, [source + skipped, kept], count))
+        }
+        let (width, height) = self.pixel_size(cell);
+        let (cw, ch) = (f64::from(cell.0.max(1)), f64::from(cell.1.max(1)));
+        let [x, y, w, h] = self.source;
+        let left = self.col as f64 * cw + f64::from(self.offset.0);
+        let top = self.line as f64 * ch + f64::from(self.offset.1);
+        let Some((col, dx, [x, w], cols)) =
+            axis((left, f64::from(width)), &columns, cw, (x, w), self.cols)
+        else {
+            return false;
+        };
+        let Some((line, dy, [y, h], rows)) =
+            axis((top, f64::from(height)), &lines, ch, (y, h), self.rows)
+        else {
+            return false;
+        };
+        self.col = col as usize;
+        self.line = line;
+        self.offset = (dx, dy);
+        self.source = [x, y, w, h];
+        self.cols = cols;
+        self.rows = rows;
+        true
+    }
+}
+
 /// Whether `p` is a sixel placement that reaches into `lines` × `columns`
 /// with cells of `cell` pixels.
 fn overlaps_sixel(
@@ -538,6 +598,13 @@ impl RegionWindow {
     /// within the rectangle's.
     fn contains_across(&self, across: &Range<i64>) -> bool {
         across.start >= self.across.start && across.end <= self.across.end
+    }
+
+    /// Whether a placement covering `along` × `across` moves with the
+    /// region: within its cross range, reaching into its range along the
+    /// scroll direction.
+    fn takes(&self, along: &Range<i64>, across: &Range<i64>) -> bool {
+        self.contains_across(across) && along.end > self.along.start && along.start < self.along.end
     }
 }
 
@@ -1142,11 +1209,7 @@ impl Graphics {
     /// range along the scroll direction move with it. Those that leave
     /// `window.kept` are deleted.
     pub fn scroll_region(&mut self, id: u32, window: &RegionWindow, n: i64) {
-        // Placements moved, perhaps down.
-        self.sixel_start = i64::MIN;
-        if self.sixel_end != i64::MIN {
-            self.sixel_end = i64::MAX;
-        }
+        self.sixels_moved();
         let cell = self.cell;
         let before = self.placements.len();
         self.placements.retain_mut(|p| {
@@ -1155,9 +1218,7 @@ impl Graphics {
             }
             let (along, across) = p.extent(window.horizontal, cell);
             if p.region != id {
-                let inside = window.contains_across(&across);
-                let touches = along.end > window.along.start && along.start < window.along.end;
-                if p.region != 0 || !inside || !touches {
+                if p.region != 0 || !window.takes(&along, &across) {
                     return true;
                 }
                 p.region = id;
@@ -1183,10 +1244,41 @@ impl Graphics {
         }
     }
 
+    /// Placements moved, perhaps down: their bounds are found again on the
+    /// next scan.
+    fn sixels_moved(&mut self) {
+        self.sixel_start = i64::MIN;
+        if self.sixel_end != i64::MIN {
+            self.sixel_end = i64::MAX;
+        }
+    }
+
+    /// Makes the newest placement move with scroll region `id` if it lies
+    /// in the region's columns and reaches into its rows, as `scroll_region`
+    /// would at the region's next scroll.
+    pub fn adopt_newest(&mut self, id: u32, window: &RegionWindow) {
+        let cell = self.cell;
+        if let Some(p) = self.placements.last_mut()
+            && !p.is_virtual
+            && p.region == 0
+        {
+            let (along, across) = p.extent(window.horizontal, cell);
+            if window.takes(&along, &across) {
+                p.region = id;
+            }
+        }
+    }
+
     /// Frees the placements that move with scroll region `id` of it: those
-    /// within its rectangle stay, the others are deleted.
+    /// that reach out of its rectangle are cut to it, and those outside
+    /// are deleted.
     pub fn release_region(&mut self, id: u32, window: &RegionWindow) {
         let cell = self.cell;
+        let (lines, columns) = if window.horizontal {
+            (&window.across, &window.along)
+        } else {
+            (&window.along, &window.across)
+        };
         let before = self.placements.len();
         self.placements.retain_mut(|p| {
             if p.region != id {
@@ -1194,27 +1286,90 @@ impl Graphics {
             }
             p.region = 0;
             let (along, across) = p.extent(window.horizontal, cell);
-            along.start >= window.along.start
+            let within = along.start >= window.along.start
                 && along.end <= window.along.end
-                && window.contains_across(&across)
+                && window.contains_across(&across);
+            within || p.cut(lines.clone(), columns.clone(), cell)
         });
         if self.placements.len() < before {
             self.drop_unreachable();
         }
     }
 
-    /// Deletes the placements whose top row is `line`.
-    pub fn clear_tops(&mut self, line: i64) {
+    /// After the rows kept after the rectangle of the scroll region `id`,
+    /// which uses the scrollback, changed: the placements that moved with
+    /// it and are past `window.kept` are deleted, and those that went into
+    /// the history move with the rows alone.
+    pub fn settle_scrollback_region(&mut self, id: u32, window: &RegionWindow) {
+        let cell = self.cell;
         let before = self.placements.len();
-        self.placements.retain(|p| p.is_virtual || p.line != line);
+        self.placements.retain_mut(|p| {
+            if p.region != id {
+                return true;
+            }
+            let (along, _) = p.extent(window.horizontal, cell);
+            if along.start >= window.kept.end {
+                return false;
+            }
+            if along.end <= window.along.start {
+                p.region = 0;
+            }
+            true
+        });
         if self.placements.len() < before {
             self.drop_unreachable();
+        }
+    }
+
+    /// Makes the placements whose top row is `line` move with scroll region
+    /// `id`, as the row leaves its rectangle at the end to be kept.
+    pub fn tag_tops(&mut self, id: u32, line: i64) {
+        for p in &mut self.placements {
+            if !p.is_virtual && p.line == line && p.region == 0 {
+                p.region = id;
+            }
+        }
+    }
+
+    /// The row at `line`, the last of scroll region `id`, moves out of its
+    /// rectangle by one row (the region's rows move down) and is kept after
+    /// it: its placements move with the region, and those already kept
+    /// after it move one row further out.
+    pub fn keep_leaving(&mut self, id: u32, line: i64) {
+        self.sixels_moved();
+        for p in &mut self.placements {
+            if p.is_virtual {
+                continue;
+            }
+            if p.line == line && (p.region == 0 || p.region == id) {
+                p.region = id;
+                p.line += 1;
+            } else if p.region == id && p.line > line {
+                p.line += 1;
+            }
+        }
+    }
+
+    /// Moves the placements of scroll region `id` whose top row is at or
+    /// below `from` by `delta` rows.
+    pub fn shift_kept(&mut self, id: u32, from: i64, delta: i64) {
+        self.sixels_moved();
+        for p in &mut self.placements {
+            if p.region == id && p.line >= from {
+                p.line += delta;
+            }
         }
     }
 
     /// Moves every placement whose top row is at or below `from` by
     /// `delta` rows.
     pub fn shift(&mut self, from: i64, delta: i64) {
+        self.shift_outside(from, delta, 0);
+    }
+
+    /// Like [`Graphics::shift`], except for the placements that move with
+    /// scroll region `skip` (0: none are skipped).
+    pub fn shift_outside(&mut self, from: i64, delta: i64, skip: u32) {
         if delta > 0 && self.sixel_end > from {
             self.sixel_end = self.sixel_end.saturating_add(delta);
         }
@@ -1222,7 +1377,7 @@ impl Graphics {
             self.sixel_start = i64::MIN;
         }
         for p in &mut self.placements {
-            if p.line >= from {
+            if p.line >= from && (skip == 0 || p.region != skip) {
                 p.line += delta;
             }
         }
@@ -1840,6 +1995,45 @@ mod tests {
         assert_eq!(g.placements()[0].line, 2);
         g.scroll(2, 5, 1);
         assert!(g.placements().is_empty());
+    }
+
+    #[test]
+    fn cutting_a_placement_keeps_its_scale_and_cuts_the_source_to_match() {
+        let whole = Placement {
+            image: 1,
+            id: 0,
+            line: 2,
+            col: 1,
+            offset: (0, 5),
+            source: [0, 0, 40, 40],
+            cols: 0,
+            rows: 0,
+            z: 0,
+            is_virtual: false,
+            sixel: false,
+            region: 0,
+        };
+        // Shown at 40×40 pixels from (10, 45); the cut takes (20..40, 60..80).
+        let mut p = whole;
+        assert!(p.cut(3..4, 2..4, (10, 20)));
+        assert_eq!((p.line, p.col, p.offset), (3, 2, (0, 0)));
+        assert_eq!((p.source, p.cols, p.rows), ([10, 15, 20, 20], 2, 1));
+        assert_eq!(p.pixel_size((10, 20)), (20.0, 20.0));
+        // Scaled to 4×2 cells: halved in width, kept in height.
+        let mut p = Placement {
+            cols: 4,
+            rows: 2,
+            offset: (0, 0),
+            ..whole
+        };
+        assert!(p.cut(2..3, 1..3, (10, 20)));
+        assert_eq!((p.source, p.cols, p.rows), ([0, 0, 20, 20], 2, 1));
+        // The end that the cut leaves alone stays as it was.
+        let mut p = whole;
+        assert!(p.cut(2..9, 2..9, (10, 20)));
+        assert_eq!((p.source, p.cols, p.rows), ([10, 0, 30, 40], 0, 0));
+        assert_eq!((p.line, p.col, p.offset), (2, 2, (0, 5)));
+        assert!(!whole.clone().cut(0..2, 0..9, (10, 20)));
     }
 
     #[test]

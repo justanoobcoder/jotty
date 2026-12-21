@@ -4230,7 +4230,7 @@ fn images_in_a_region_move_with_it_and_go_when_past_what_is_kept() {
 }
 
 #[test]
-fn images_in_other_columns_stay_and_discarding_clips_the_rest() {
+fn images_in_other_columns_stay_and_removing_cuts_the_rest() {
     let mut t = Terminal::new(6, 6, 100);
     t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=4,r=1;AAAA\x1b\\\x1b[1;1H");
     // Wider than the region: not moved.
@@ -4247,7 +4247,8 @@ fn images_in_other_columns_stay_and_discarding_clips_the_rest() {
     osc2254(&mut t, "a=s:i=1:d=20");
     assert_eq!(t.screen().graphics().placements()[0].region, 1);
     osc2254(&mut t, "a=r:i=1");
-    assert!(t.screen().graphics().placements().is_empty());
+    let p = t.screen().graphics().placements()[0];
+    assert_eq!((p.line, p.rows, p.region), (3, 2, 0));
 }
 
 #[test]
@@ -4370,16 +4371,122 @@ fn halves_of_wide_characters_left_by_a_scroll_do_not_erase_their_neighbors() {
     assert_eq!(cell(&t, 0, 1).c, '|');
 }
 
+/// A 1×3 pixel image, three rows high, placed at the cursor without moving it.
+const TALL: &[u8] = b"\x1b_Ga=T,f=24,s=1,v=3,c=1,r=3,C=1;AAAAAAAAAAAA\x1b\\";
+
+fn placement_rows(t: &Terminal) -> Vec<(i64, u32, [u32; 4], u32)> {
+    let top = t.screen().grid().scrolled as i64;
+    let placements = t.screen().graphics().placements();
+    placements
+        .iter()
+        .map(|p| (p.line - top, p.rows, p.source, p.region))
+        .collect()
+}
+
 #[test]
-fn pulling_a_row_back_removes_the_images_that_leave_the_region() {
+fn pulling_a_row_back_keeps_the_images_that_leave_the_region() {
     let mut t = Terminal::new(6, 4, 100);
     t.feed(b"a\r\nb\r\nc\r\nd\r\ne");
     osc2254(&mut t, "a=d:i=1:h=3:k=1");
     osc2254(&mut t, "a=s:i=1:d=20");
-    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\");
-    assert_eq!(t.screen().graphics().placements().len(), 1);
+    // One in the last row of the region, one in the row below it.
+    let one = b"\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA\x1b\\";
+    t.feed(b"\x1b[3;1H");
+    t.feed(one);
+    t.feed(b"\x1b[4;1H");
+    t.feed(one);
+    let top = t.screen().grid().scrolled as i64;
+    let lines = |t: &Terminal| -> Vec<(i64, u32)> {
+        let placements = t.screen().graphics().placements();
+        placements.iter().map(|p| (p.line, p.region)).collect()
+    };
+    assert_eq!(lines(&t), [(top + 2, 0), (top + 3, 0)]);
     osc2254(&mut t, "a=s:i=1:d=-20");
+    // The first one is kept after the region, unseen; the other stays in
+    // its row of the screen.
+    let top = t.screen().grid().scrolled as i64;
+    assert_eq!(lines(&t), [(top + 3, 1), (top + 3, 0)]);
+    // The row comes back with its image.
+    osc2254(&mut t, "a=s:i=1:d=20");
+    let top = t.screen().grid().scrolled as i64;
+    assert_eq!(lines(&t), [(top + 2, 1), (top + 3, 0)]);
+}
+
+#[test]
+fn rows_pulled_past_what_the_region_keeps_lose_their_images() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
+    osc2254(&mut t, "a=d:i=1:h=3:k=1");
+    osc2254(&mut t, "a=s:i=1:d=40");
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA\x1b\\");
+    osc2254(&mut t, "a=s:i=1:d=-40");
     assert!(t.screen().graphics().placements().is_empty());
+    assert!(t.screen().graphics().is_empty());
+}
+
+#[test]
+fn images_kept_after_a_scrollback_region_go_when_the_screen_scrolls_into_the_history() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+    osc2254(&mut t, "a=d:i=1:h=3:k=2");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA\x1b\\");
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(t.screen().graphics().placements().len(), 1);
+    // The rows kept after the region are dropped, with their images.
+    t.feed(b"\x1b[4;1H\n");
+    assert!(t.screen().graphics().placements().is_empty());
+}
+
+#[test]
+fn an_image_placed_in_a_region_moves_with_it_from_the_start() {
+    let mut t = Terminal::new(6, 6, 100);
+    osc2254(&mut t, "a=d:i=1:y=2:h=3");
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\");
+    // Outside of its rows: not.
+    t.feed(b"\x1b[6;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\");
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\");
+    let regions: Vec<_> = t
+        .screen()
+        .graphics()
+        .placements()
+        .iter()
+        .map(|p| p.region)
+        .collect();
+    assert_eq!(regions, [1, 0, 1]);
+    // A sixel image too.
+    let mut t = Terminal::new(10, 6, 100);
+    t.screen_mut().set_cell_size(10, 20);
+    osc2254(&mut t, "a=d:i=1:y=2:h=3");
+    t.feed(b"\x1b[3;1H");
+    t.feed(SIXEL);
+    assert_eq!(t.screen().graphics().placements()[0].region, 1);
+}
+
+#[test]
+fn images_reaching_out_of_a_region_are_cut_to_it_when_it_goes() {
+    // Below the rectangle (lines 1 to 3): the last row stays.
+    let mut t = Terminal::new(6, 6, 100);
+    osc2254(&mut t, "a=d:i=1:y=2:h=3");
+    t.feed(b"\x1b[4;1H");
+    t.feed(TALL);
+    assert_eq!(placement_rows(&t), [(3, 3, [0, 0, 1, 3], 1)]);
+    osc2254(&mut t, "a=r:i=1");
+    assert_eq!(placement_rows(&t), [(3, 1, [0, 0, 1, 1], 0)]);
+    // Above the rectangle (lines 2 to 3): the first row goes.
+    let mut t = Terminal::new(6, 6, 100);
+    osc2254(&mut t, "a=d:i=1:y=3:h=2");
+    t.feed(b"\x1b[2;1H");
+    t.feed(TALL);
+    osc2254(&mut t, "a=r:i=1");
+    assert_eq!(placement_rows(&t), [(2, 2, [0, 1, 1, 2], 0)]);
+    // Discarding what a region kept cuts them as well, before the rows move.
+    let mut t = Terminal::new(6, 6, 100);
+    osc2254(&mut t, "a=d:i=1:y=3:h=2");
+    t.feed(b"\x1b[2;1H");
+    t.feed(TALL);
+    t.feed(b"\x1b[T");
+    assert_eq!(placement_rows(&t), [(3, 2, [0, 1, 1, 2], 0)]);
 }
 
 #[test]

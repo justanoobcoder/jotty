@@ -1999,6 +1999,7 @@ impl Screen {
         };
         let ctx = self.graphics_context();
         let outcome = self.graphics_mut().command(command, &ctx);
+        self.adopt_new_placement();
         self.graphics_done(outcome);
     }
 
@@ -2008,6 +2009,7 @@ impl Screen {
     fn finish_decode(&mut self, decoded: graphics::Decoded) {
         let ctx = self.graphics_context();
         let outcome = self.graphics_mut().finish_decode(decoded, &ctx);
+        self.adopt_new_placement();
         self.graphics_done(outcome);
     }
 
@@ -2050,10 +2052,12 @@ impl Screen {
                 image.pixels.shrink_to_fit();
             }
             self.graphics_mut().place_sixel(image, &ctx);
+            self.adopt_new_placement();
             self.dirty = true;
             return;
         }
         let (cols, rows) = self.graphics_mut().place_sixel(image, &ctx);
+        self.adopt_new_placement();
         let mut row = self.cursor.row + rows as usize - 1;
         let mut col = ctx.cursor.1;
         if self.modes.sixel_cursor_right {
