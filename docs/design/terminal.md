@@ -69,8 +69,16 @@ again).
   remove all regions. Images placed in a region move with it, and the ones
   that reach out of its rectangle are cut to it when it goes. Images on the
   rows a region that uses the scrollback moves out at its bottom are kept
-  with the rows. With no region defined the hooks in scrolling and editing
-  cost one check.
+  with the rows. Each move of cells is logged (`RegionMove`: lines and
+  columns of the rectangle in screen lines, the distance, and `scrolled`
+  before and after, since a region that uses the scrollback also moves what
+  is in the history); `Screen::take_region_moves()` hands the log over, and
+  `FollowSteps` interleaves it with the scrolls of the output for what
+  follows the text (selection, vi mode cursor, search). Selected cells all
+  inside the rectangle move along and are cut at its edge; selected cells
+  only partly inside drop the selection. The log is forgotten on a reset, a
+  resize and a switch of screens. With no region defined the hooks in
+  scrolling and editing cost one check.
 
 Each `Row` also keeps the last OSC 133 mark set on it (prompt, command line
 or output start), which moves into the history with the row and is cleared

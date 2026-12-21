@@ -126,8 +126,10 @@ non-default values, and `a=q:i=N` the state of a region
 rectangle's side edges are erased when it scrolls. Images that lie in the
 region's columns and reach its rows move with it from when they are placed;
 they are deleted once past the kept rows, and when a region is removed or
-discards its rows, those that reach out of its rectangle are cut to it. A selection is
-cleared when a region moves cells, instead of moving with them. Images of
+discards its rows, those that reach out of its rectangle are cut to it. A selection,
+the vi mode cursor and the search match move with the cells of a region: what goes out
+of its rectangle is cut off, and a selection or match that is only partly in it is
+dropped. Images of
 regions that use the scrollback move with the rows as they do for SU, not
 with the region; those on the rows it moves out at its bottom are kept
 with the rows, up to its capacity, and come back with them.
