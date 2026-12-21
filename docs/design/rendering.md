@@ -93,13 +93,34 @@ for pixel, except for scaled images: they sample the nearest pixel, where
 GL interpolates.
 
 Only what changed is repainted. The window is divided into horizontal
-bands: the padding above the grid, one band per text row, and the rest.
-Each frame, every quad is hashed into each band it touches, which gives a
-fingerprint per band that also covers glyphs overhanging from neighboring
-rows. Buffers come from SCTK's `SlotPool`; a buffer the compositor still
-holds is skipped, so usually two alternate. Each buffer remembers the
-fingerprints of what it holds, so only bands that differ from it are
-repainted; only bands that differ from the previous frame are damaged.
+bands: the padding above the grid, the part of the line above the top row
+that shows when the grid is shifted by pixels (empty otherwise), one band
+per text row (the last cut to the grid's end), and the rest. Each frame,
+every quad is hashed into each band it touches, which gives a fingerprint
+per band that also covers glyphs overhanging from neighboring rows. A
+quad's vertical place enters the hash relative to the band's top, and so
+does the band's height, so a band that shows the same lines elsewhere has
+the same fingerprint. Buffers come from SCTK's `SlotPool`; a buffer the
+compositor still holds is skipped, so usually two alternate. Each buffer
+remembers the fingerprints of what it holds, with the grid's layout and the
+absolute number of the line in its top row (`Grid`), so only bands that
+differ from it are repainted; only bands that differ from the previous
+frame are damaged.
+
+When the text moves, by new output or by scrolling the view (the line
+number and `scroll_px` changed, the rest of the layout not), the new
+frame's bands correspond to bands of the buffer a whole number of rows up
+or down, and the buffer's pixel rows of the grid are moved by that many
+pixels (`move_rows`, a `memmove`) before painting. A band is kept if its
+fingerprint equals that of the band it came from, so the line number only
+tells where to look: a wrong guess repaints more, never draws wrong. The
+rest (the line that scrolled in, anything that doesn't move with the text,
+such as an overlay over the grid, and bands that changed) is repainted. The
+move is made only when at least a quarter of the grid's bands are kept.
+The compositor keeps nothing of a moved grid in place, so all of the grid
+is damaged. Both copies of the fingerprints (the buffer's and the
+presented frame's) have to be of the same layout, else everything is
+repainted.
 
 **Fonts.** fontconfig picks the regular, bold, italic and bold-italic faces,
 and finds fallback faces per character (excluding color fonts), with the
@@ -156,9 +177,9 @@ Box-drawing lines and block elements are drawn procedurally to fill the cell
 exactly, so they join without gaps.
 
 **Memory.** The CPU renderer loads no GPU driver, so jotty stays around
-20–30 MiB; output that scrolls the whole screen repaints all of it, so on a
-large high-DPI window constant fast scrolling costs more CPU than the GPU
-renderer. Loading OpenGL loads the GPU driver into the process: about
+20–30 MiB; output or smooth scrolling that moves the whole screen costs a
+copy of the grid and damages all of it, so on a large high-DPI window
+constant fast scrolling costs more CPU than the GPU renderer. Loading OpenGL loads the GPU driver into the process: about
 100 MiB with the NVIDIA driver, plus as much again for Mesa when both are
 installed, since EGL loads every installed vendor before picking one.
 Setting `__EGL_VENDOR_LIBRARY_FILENAMES` to the NVIDIA vendor file

@@ -374,11 +374,14 @@ nothing surprises you.
   background, so that the text under it doesn't show through; it stands
   out from the translucent window.
 - Every frame rebuilds the whole screen's quads. The CPU renderer then
-  repaints and damages only the rows that changed, so typing is cheap, but
-  output that scrolls the whole screen repaints all of it, and so does
-  smooth scrolling of the history (touchpad, mouse wheel glide), which
-  moves every row at each step; on a large high-DPI window, constant fast
-  scrolling costs more CPU than the GPU renderer.
+  repaints and damages only the rows that changed, so typing is cheap.
+  Output that scrolls the whole screen, and smooth scrolling of the history
+  (touchpad, mouse wheel glide), move the rows already drawn and repaint
+  only the new ones, but still copy the window's rows and damage all of
+  them; on a large high-DPI window, constant fast scrolling costs more CPU
+  than the GPU renderer. Anything drawn over the grid that doesn't move
+  with the text (the hint labels, a dialog) makes it repaint all of it
+  while scrolling.
 - The GPU renderer needs OpenGL ES 3.0 through EGL. Without it, jotty falls
   back to the CPU renderer.
 - A glyph atlas that fills up doubles (up to 4096×4096, or the GPU

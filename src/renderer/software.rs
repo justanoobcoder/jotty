@@ -3,9 +3,19 @@
 //!
 //! Only what changed is repainted. The window is split into horizontal
 //! bands, one per text row plus the padding above and below, and each band
-//! gets a fingerprint of everything drawn in it. A buffer remembers the
-//! fingerprints of what it holds, so only differing bands are repainted,
-//! and only bands that differ from the previous frame are damaged.
+//! gets a fingerprint of everything drawn in it, with the quads' vertical
+//! positions taken from the band's top. A buffer remembers the fingerprints
+//! of what it holds, so only differing bands are repainted, and only bands
+//! that differ from the previous frame are damaged.
+//!
+//! When the text moves, by new output or by scrolling the view, by whole
+//! rows and by pixels, the bands follow it, their tops moving with the
+//! lines (the shifted grid's first and last bands show part of a line). The
+//! rows of pixels of the previous frame in the buffer are moved by the same
+//! distance, and the bands whose fingerprint equals that of the band the
+//! text came from are kept; the rest, such as the line that scrolled in,
+//! are repainted. The surface is damaged all over the grid then, as the
+//! compositor has nothing that stayed in place.
 
 use std::hash::{BuildHasher, Hasher};
 use std::mem;
@@ -41,9 +51,9 @@ pub struct Renderer {
     /// Buffers of the current size, with the band fingerprints of what each
     /// holds (empty: unknown). One is free unless the compositor still holds
     /// all of them.
-    buffers: Vec<(Buffer, Vec<u64>)>,
-    /// Band fingerprints of the last frame presented.
-    presented: Vec<u64>,
+    buffers: Vec<(Buffer, Held)>,
+    /// What the last frame presented holds.
+    presented: Held,
     pub glyphs: Glyphs,
     pub(super) layers: Layers,
     /// The atlas image, one coverage byte per pixel; allocated when the
@@ -55,6 +65,100 @@ pub struct Renderer {
     pub theme: Theme,
     size: (u32, u32),
     scratch: Scratch,
+}
+
+/// How the grid was laid out in a frame, which decides whether what was
+/// drawn then can be moved to fit another frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Grid {
+    /// The top of the grid in pixels, the height of a row and the number of
+    /// rows, and the height of the window.
+    origin: u32,
+    cell: u32,
+    rows: usize,
+    height: u32,
+    /// The line shown in the top row, counted from the first one ever, and
+    /// how many pixels the grid is drawn down from its place.
+    line: i64,
+    shift: u32,
+}
+
+/// What a buffer, or the last frame presented, holds.
+#[derive(Debug, Default, Clone)]
+struct Held {
+    /// The band fingerprints; empty when unknown.
+    fingerprints: Vec<u64>,
+    grid: Grid,
+}
+
+/// How what a frame holds fits another: by how many bands and pixel rows
+/// its lines are lower in the other, or `None` when the grids differ.
+fn scrolled(held: &Grid, grid: &Grid) -> Option<(i64, i64)> {
+    let same = |a: &Grid, b: &Grid| {
+        (a.origin, a.cell, a.rows, a.height) == (b.origin, b.cell, b.rows, b.height)
+    };
+    if !same(held, grid) {
+        return None;
+    }
+    let bands = held.line - grid.line;
+    let pixels = bands * i64::from(grid.cell) + i64::from(grid.shift) - i64::from(held.shift);
+    Some((bands, pixels))
+}
+
+/// What of a frame's pixels already exist in a buffer, and what to do to
+/// the buffer to have them where they belong.
+struct Reuse<'held> {
+    /// The fingerprints of what is held; empty when none of it can be used.
+    held: &'held [u64],
+    /// The grid's bands of the buffer are this many bands lower in the
+    /// frame, once its pixel rows are moved by `pixels`. `None` when none
+    /// of the grid's bands can be kept.
+    shift: Option<i64>,
+    pixels: i64,
+}
+
+impl<'held> Reuse<'held> {
+    /// What of `held` the frame with `fingerprints` in `bands` can use. The
+    /// grid is moved only when `may_move`, and when enough of it is kept
+    /// to be worth it.
+    fn new(
+        held: &'held Held,
+        grid: &Grid,
+        bands: &[(u32, u32)],
+        fingerprints: &[u64],
+        may_move: bool,
+    ) -> Reuse<'held> {
+        let none = Reuse {
+            held: &[],
+            shift: None,
+            pixels: 0,
+        };
+        let Some((moved, pixels)) = scrolled(&held.grid, grid) else {
+            return none;
+        };
+        let reuse = |shift: Option<i64>, pixels| Reuse {
+            held: &held.fingerprints,
+            shift,
+            pixels,
+        };
+        if pixels == 0 {
+            return reuse(Some(0), 0);
+        }
+        if !may_move {
+            return reuse(None, 0);
+        }
+        // Moving rows costs time: only when most of the grid is kept.
+        let in_grid = (1..bands.len() - 1).filter(|&i| bands[i].0 != bands[i].1);
+        let total = in_grid.clone().count();
+        let kept = in_grid
+            .filter(|&i| kept(i, fingerprints, &held.fingerprints, Some(moved)))
+            .count();
+        if kept > 0 && kept * 4 >= total {
+            reuse(Some(moved), pixels)
+        } else {
+            reuse(None, 0)
+        }
+    }
 }
 
 /// The buffers a frame is worked out in, kept from frame to frame so that
@@ -91,7 +195,7 @@ impl Renderer {
             shm: Shm::from(shm.wl_shm().clone()),
             pool,
             buffers: Vec::new(),
-            presented: Vec::new(),
+            presented: Held::default(),
             glyphs: Glyphs {
                 fonts,
                 atlas: Atlas::new(
@@ -117,7 +221,7 @@ impl Renderer {
         }
         self.size = size;
         self.buffers.clear();
-        self.presented.clear();
+        self.presented = Held::default();
         // The pool only ever grows: after a window was large, most of it
         // would stay mapped for nothing.
         let len = (size.0.max(1) * size.1.max(1) * 4) as usize;
@@ -177,8 +281,18 @@ impl Renderer {
             metrics.height,
             frame.screen.rows(),
             h,
+            frame.scroll_px.min(metrics.height.saturating_sub(1)),
             &mut scratch.bands,
         );
+        let screen = frame.screen;
+        let grid = Grid {
+            origin: frame.origin.1,
+            cell: metrics.height,
+            rows: screen.rows(),
+            height: h,
+            line: screen.grid().scrolled as i64 - screen.display_offset() as i64,
+            shift: frame.scroll_px.min(metrics.height.saturating_sub(1)),
+        };
         let generation = self.glyphs.atlas.generation();
         fingerprint(
             batch,
@@ -188,10 +302,19 @@ impl Renderer {
             &mut scratch.hashers,
             &mut scratch.fingerprints,
         );
+        // The surface keeps what is in place; moved lines are damaged.
+        let shown = Reuse::new(
+            &self.presented,
+            &grid,
+            &scratch.bands,
+            &scratch.fingerprints,
+            false,
+        );
         changed(
             &scratch.bands,
             &scratch.fingerprints,
-            &self.presented,
+            shown.held,
+            shown.shift,
             &mut scratch.damage,
         );
         if scratch.damage.is_empty() {
@@ -212,7 +335,7 @@ impl Renderer {
                     .pool
                     .create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888)
                     .map_err(|e| format!("wl_shm buffer: {e}"))?;
-                self.buffers.push((buffer, Vec::new()));
+                self.buffers.push((buffer, Held::default()));
                 self.buffers.len() - 1
             }
         };
@@ -220,20 +343,6 @@ impl Renderer {
         let canvas = buffer
             .canvas(&mut self.pool)
             .ok_or("wl_shm buffer is busy")?;
-        scratch.rows.clear();
-        scratch.rows.resize(h as usize, false);
-        changed(
-            &scratch.bands,
-            &scratch.fingerprints,
-            held,
-            &mut scratch.stale,
-        );
-        for &(y0, y1) in &scratch.stale {
-            scratch.rows[y0 as usize..y1 as usize].fill(true);
-        }
-        // Painting changes the buffer before it is known to be presented:
-        // if attaching fails, what it holds is unknown.
-        held.clear();
         let images: Vec<Option<&Image>> = batch
             .images
             .iter()
@@ -244,13 +353,15 @@ impl Renderer {
             color: &self.color_pixels,
             images: &images,
         };
-        paint(
+        repaint(
             batch,
             &atlases,
             canvas,
             (w, h),
             background,
-            (&scratch.rows, &mut scratch.columns),
+            &grid,
+            held,
+            scratch,
         );
         buffer
             .attach_to(&self.surface)
@@ -260,10 +371,57 @@ impl Renderer {
                 .damage_buffer(0, y0 as i32, w as i32, (y1 - y0) as i32);
         }
         self.surface.commit();
-        held.clone_from(&scratch.fingerprints);
-        mem::swap(&mut self.presented, &mut scratch.fingerprints);
+        held.fingerprints.clone_from(&scratch.fingerprints);
+        held.grid = grid;
+        mem::swap(&mut self.presented.fingerprints, &mut scratch.fingerprints);
+        self.presented.grid = grid;
         Ok(())
     }
+}
+
+/// Brings `canvas` (ARGB8888, `size` pixels), which holds `held`, to the
+/// frame whose bands and fingerprints are in `scratch`: moves the rows
+/// that moved with the text, and repaints the bands that are not what it
+/// has where they are. Leaves `held` unknown, as the canvas is changed
+/// before it is known to be presented; the caller sets it then.
+#[expect(clippy::too_many_arguments, reason = "the pieces of one frame")]
+fn repaint(
+    batch: &Batch,
+    atlases: &Atlases,
+    canvas: &mut [u8],
+    size: (u32, u32),
+    clear: [u8; 4],
+    grid: &Grid,
+    held: &mut Held,
+    scratch: &mut Scratch,
+) {
+    let usable = Reuse::new(held, grid, &scratch.bands, &scratch.fingerprints, true);
+    let (pixels, moved) = (usable.pixels, usable.shift.is_some());
+    scratch.rows.clear();
+    scratch.rows.resize(size.1 as usize, false);
+    changed(
+        &scratch.bands,
+        &scratch.fingerprints,
+        usable.held,
+        usable.shift,
+        &mut scratch.stale,
+    );
+    for &(y0, y1) in &scratch.stale {
+        scratch.rows[y0 as usize..y1 as usize].fill(true);
+    }
+    held.fingerprints.clear();
+    if moved {
+        let rows = (scratch.bands[1].0, scratch.bands[scratch.bands.len() - 2].1);
+        move_rows(canvas, size.0, rows, pixels);
+    }
+    paint(
+        batch,
+        atlases,
+        canvas,
+        size,
+        clear,
+        (&scratch.rows, &mut scratch.columns),
+    );
 }
 
 /// A color with `alpha` as ARGB8888 bytes in memory order (little-endian:
@@ -274,21 +432,34 @@ fn premultiply([r, g, b]: [f32; 3], alpha: f32) -> [u8; 4] {
 }
 
 /// The window's horizontal bands, as pixel rows `[start, end)`: the padding
-/// above the grid, one band per text row, and the rest below. Replaces the
-/// contents of `bands`.
-fn bands(top: u32, cell_height: u32, rows: usize, height: u32, bands: &mut Vec<(u32, u32)>) {
+/// above the grid, the part of the line above the top row that shows when
+/// the grid is `shift` pixels down (empty when it isn't), one band per text
+/// row, the last cut to the grid's end, and the rest below. Replaces the
+/// contents of `bands`, which has `rows + 3` of them.
+fn bands(
+    top: u32,
+    cell_height: u32,
+    rows: usize,
+    height: u32,
+    shift: u32,
+    bands: &mut Vec<(u32, u32)>,
+) {
     bands.clear();
-    bands.push((0, top.min(height)));
+    let at = |y: u32| y.min(height);
+    let bottom = at(top + rows as u32 * cell_height);
+    bands.push((0, at(top)));
+    bands.push((at(top), at(top + shift)));
     for row in 0..rows as u32 {
-        let y = (top + row * cell_height).min(height);
-        bands.push((y, (y + cell_height).min(height)));
+        let y = at(top + shift + row * cell_height).min(bottom);
+        bands.push((y, at(y + cell_height).min(bottom)));
     }
-    let bottom = bands.last().expect("bands starts with the top margin").1;
     bands.push((bottom, height));
 }
 
-/// A fingerprint per band of everything drawn in it, in `out`. `hashers` is
-/// scratch space.
+/// A fingerprint per band of everything drawn in it, in `out`: what each
+/// quad is and where it is from the band's top, and how high the band is,
+/// so that bands showing the same at different places have the same one.
+/// `hashers` is scratch space.
 fn fingerprint(
     batch: &Batch,
     bands: &[(u32, u32)],
@@ -299,8 +470,9 @@ fn fingerprint(
 ) {
     let state = FixedState::default();
     hashers.clear();
-    hashers.extend(bands.iter().map(|_| {
+    hashers.extend(bands.iter().map(|&(y0, y1)| {
         let mut hasher = state.build_hasher();
+        hasher.write_u32(y1 - y0);
         hasher.write(&clear);
         // Quads only say where in the atlas their glyph is; after the
         // atlas is cleared, another glyph may be there.
@@ -325,9 +497,15 @@ fn fingerprint(
         // The bands go down the window, so the first one this quad can touch
         // is found directly; there are thousands of quads per frame.
         let start = bands.partition_point(|band| i64::from(band.1) <= y0);
-        // Hashed once, then added to each band it touches.
+        // Hashed once, then added to each band it touches, with where it is
+        // in the band.
         let mut quad_hasher = state.build_hasher();
-        for v in first.iter().chain(last) {
+        // Not the vertical positions: those are added per band.
+        for v in [first[0], first[2], first[3]]
+            .iter()
+            .chain(&first[4..])
+            .chain(&[last[0], last[2], last[3]])
+        {
             quad_hasher.write_u32(v.to_bits());
         }
         // Image uids start at 1.
@@ -338,18 +516,50 @@ fn fingerprint(
                 break;
             }
             hasher.write_u64(quad);
+            hasher.write_i64(y0 - i64::from(band.0));
+            hasher.write_i64(y1 - i64::from(band.0));
         }
     }
     out.clear();
     out.extend(hashers.iter().map(Hasher::finish));
 }
 
-/// The bands whose fingerprint differs from `old` (all when `old` is
-/// unknown), merged into contiguous pixel row ranges, in `ranges`.
-fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64], ranges: &mut Vec<(u32, u32)>) {
+/// Whether band `i` of a frame with the fingerprints `new` shows what the
+/// buffer holding `old` has in the band it came from: with the grid's
+/// bands moved down by `shift` bands, the others where they are. Nothing
+/// is kept from an unknown buffer, or when the grid's bands can't be kept
+/// (`shift` is `None`).
+fn kept(i: usize, new: &[u64], old: &[u64], shift: Option<i64>) -> bool {
+    if old.len() != new.len() {
+        return false;
+    }
+    let grid = 1..new.len() - 1;
+    let from = if grid.contains(&i) {
+        let Some(shift) = shift else {
+            return false;
+        };
+        usize::try_from(i as i64 - shift)
+            .ok()
+            .filter(|f| grid.contains(f))
+    } else {
+        Some(i)
+    };
+    from.is_some_and(|from| old[from] == new[i])
+}
+
+/// The bands that don't show what `old` has in the band they come from (see
+/// [`kept`]; all when `old` is unknown), merged into contiguous pixel row
+/// ranges, in `ranges`.
+fn changed(
+    bands: &[(u32, u32)],
+    new: &[u64],
+    old: &[u64],
+    shift: Option<i64>,
+    ranges: &mut Vec<(u32, u32)>,
+) {
     ranges.clear();
     for (i, &(y0, y1)) in bands.iter().enumerate() {
-        if y0 == y1 || (old.len() == new.len() && old[i] == new[i]) {
+        if y0 == y1 || kept(i, new, old, shift) {
             continue;
         }
         match ranges.last_mut() {
@@ -357,6 +567,24 @@ fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64], ranges: &mut Vec<(u32
             _ => ranges.push((y0, y1)),
         }
     }
+}
+
+/// Moves the pixel rows `[y0, y1)` of `canvas` (ARGB8888, `width` pixels
+/// wide, no row padding) down by `by` rows, up when negative. Rows that
+/// are moved in from outside the range are left as they were.
+fn move_rows(canvas: &mut [u8], width: u32, (y0, y1): (u32, u32), by: i64) {
+    let stride = width as usize * 4;
+    let distance = by.unsigned_abs().min(u64::from(y1 - y0)) as usize;
+    let (y0, y1) = (y0 as usize, y1 as usize);
+    if distance == 0 || distance >= y1 - y0 {
+        return;
+    }
+    let (from, to) = if by > 0 {
+        (y0..y1 - distance, y0 + distance)
+    } else {
+        (y0 + distance..y1, y0)
+    };
+    canvas.copy_within(from.start * stride..from.end * stride, to * stride);
 }
 
 /// The atlas images: coverage and color emoji (BGRA), both square and
@@ -542,7 +770,7 @@ mod tests {
     // fresh ones.
     fn bands(top: u32, cell_height: u32, rows: usize, height: u32) -> Vec<(u32, u32)> {
         let mut out = Vec::new();
-        super::bands(top, cell_height, rows, height, &mut out);
+        super::bands(top, cell_height, rows, height, 0, &mut out);
         out
     }
 
@@ -553,8 +781,17 @@ mod tests {
     }
 
     fn changed(bands: &[(u32, u32)], new: &[u64], old: &[u64]) -> Vec<(u32, u32)> {
+        changed_by(bands, new, old, Some(0))
+    }
+
+    fn changed_by(
+        bands: &[(u32, u32)],
+        new: &[u64],
+        old: &[u64],
+        shift: Option<i64>,
+    ) -> Vec<(u32, u32)> {
         let mut out = Vec::new();
-        super::changed(bands, new, old, &mut out);
+        super::changed(bands, new, old, shift, &mut out);
         out
     }
 
@@ -680,12 +917,184 @@ mod tests {
 
     #[test]
     fn bands_cover_padding_and_rows() {
-        assert_eq!(bands(4, 10, 2, 30), [(0, 4), (4, 14), (14, 24), (24, 30)]);
+        assert_eq!(
+            bands(4, 10, 2, 30),
+            [(0, 4), (4, 4), (4, 14), (14, 24), (24, 30)]
+        );
         // Clipped to the window.
         assert_eq!(
             bands(4, 10, 3, 30),
-            [(0, 4), (4, 14), (14, 24), (24, 30), (30, 30)]
+            [(0, 4), (4, 4), (4, 14), (14, 24), (24, 30), (30, 30)]
         );
+    }
+
+    #[test]
+    fn a_shifted_grid_has_a_band_for_the_line_above_and_ends_cut() {
+        let mut out = Vec::new();
+        super::bands(4, 10, 2, 40, 3, &mut out);
+        assert_eq!(out, [(0, 4), (4, 7), (7, 17), (17, 24), (24, 40)]);
+    }
+
+    #[test]
+    fn bands_that_show_the_same_elsewhere_have_the_same_fingerprint() {
+        let bands = bands(0, 10, 3, 30);
+        let color = Rgb::new(1, 2, 3);
+        let mut before = Batch::default();
+        before.rect(0.0, 12.0, 5.0, 6.0, color);
+        let before = fingerprint(&before, &bands, CLEAR, 0);
+        // The same, a row up, as when the text scrolls by a line.
+        let mut after = Batch::default();
+        after.rect(0.0, 2.0, 5.0, 6.0, color);
+        let after = fingerprint(&after, &bands, CLEAR, 0);
+        // The grid's bands are one lower in the buffer.
+        assert_eq!(changed_by(&bands, &after, &before, Some(-1)), [(20, 30)]);
+        // Where they are, they differ, and nothing is kept without a shift.
+        assert_eq!(changed_by(&bands, &after, &before, Some(0)), [(0, 20)]);
+        assert_eq!(changed_by(&bands, &after, &before, None), [(0, 30)]);
+        // Bands of different heights show different pixels.
+        let mut short = Batch::default();
+        short.rect(0.0, 2.0, 5.0, 6.0, color);
+        let mut other = Vec::new();
+        super::bands(0, 10, 3, 30, 3, &mut other);
+        let shifted = fingerprint(&short, &other, CLEAR, 0);
+        assert_ne!(shifted[2], after[2]);
+    }
+
+    #[test]
+    fn rows_are_moved_within_their_range() {
+        let mut canvas: Vec<u8> = (0..6).collect();
+        // One byte per pixel, but 4 bytes make a pixel: use 1-pixel rows.
+        let mut rows: Vec<u8> = canvas.iter().flat_map(|&v| [v; 4]).collect();
+        super::move_rows(&mut rows, 1, (1, 5), 2);
+        let first: Vec<u8> = rows.iter().step_by(4).copied().collect();
+        assert_eq!(first, [0, 1, 2, 1, 2, 5]);
+        super::move_rows(&mut rows, 1, (1, 5), -1);
+        let first: Vec<u8> = rows.iter().step_by(4).copied().collect();
+        assert_eq!(first, [0, 2, 1, 2, 2, 5]);
+        // Too far to keep anything.
+        canvas.clear();
+        super::move_rows(&mut rows, 1, (1, 5), 9);
+        assert_eq!(rows.iter().step_by(4).copied().collect::<Vec<u8>>(), first);
+    }
+
+    /// Draws the lines `top`.. of a text of colored lines in a 20×50
+    /// window with a 5 pixel padding and rows of 10, `shift` pixels down,
+    /// and a bar that doesn't move, over the padding only or the whole window.
+    fn lines(top: i64, shift: u32, tall_bar: bool) -> (Batch, Grid) {
+        let mut batch = Batch::default();
+        for line in top - 1..top + 5 {
+            let y = 5.0 + shift as f32 + (line - top) as f32 * 10.0;
+            let (y0, y1) = (y.max(5.0), (y + 8.0).min(45.0));
+            if y0 < y1 {
+                let shade = (line.rem_euclid(7) * 30) as u8;
+                batch.rect(
+                    (line.rem_euclid(3) * 4) as f32,
+                    y0,
+                    4.0,
+                    y1 - y0,
+                    Rgb::new(shade, 255 - shade, 9),
+                );
+            }
+        }
+        batch.rect(
+            16.0,
+            0.0,
+            2.0,
+            if tall_bar { 50.0 } else { 5.0 },
+            Rgb::new(200, 200, 0),
+        );
+        let grid = Grid {
+            origin: 5,
+            cell: 10,
+            rows: 4,
+            height: 50,
+            line: top,
+            shift,
+        };
+        (batch, grid)
+    }
+
+    /// Draws a frame on `canvas`, as `Renderer::draw` does, and returns how
+    /// many pixel rows were repainted.
+    fn present(
+        (batch, grid): &(Batch, Grid),
+        canvas: &mut [u8],
+        held: &mut Held,
+        scratch: &mut Scratch,
+    ) -> usize {
+        super::bands(
+            grid.origin,
+            grid.cell,
+            grid.rows,
+            grid.height,
+            grid.shift,
+            &mut scratch.bands,
+        );
+        super::fingerprint(
+            batch,
+            &scratch.bands,
+            CLEAR,
+            0,
+            &mut scratch.hashers,
+            &mut scratch.fingerprints,
+        );
+        let coverage = atlas_with(&[]);
+        super::repaint(
+            batch,
+            &atlases(&coverage),
+            canvas,
+            (20, 50),
+            CLEAR,
+            grid,
+            held,
+            scratch,
+        );
+        held.fingerprints.clone_from(&scratch.fingerprints);
+        held.grid = *grid;
+        scratch.rows.iter().filter(|&&row| row).count()
+    }
+
+    #[test]
+    fn scrolled_text_is_moved_and_looks_as_if_painted_whole() {
+        let steps = [
+            (10, 0),
+            (10, 3),
+            (10, 9),
+            (11, 2),
+            (11, 0),
+            (12, 0),
+            (9, 5),
+            (9, 5),
+            (30, 5),
+            (31, 1),
+        ];
+        for tall_bar in [false, true] {
+            let mut canvas = vec![0; 20 * 50 * 4];
+            let mut held = Held::default();
+            let mut scratch = Scratch::default();
+            let mut repainted = Vec::new();
+            for (top, shift) in steps {
+                let frame = lines(top, shift, tall_bar);
+                repainted.push(present(&frame, &mut canvas, &mut held, &mut scratch));
+                let mut whole = vec![0; canvas.len()];
+                let mut fresh = (Held::default(), Scratch::default());
+                present(&frame, &mut whole, &mut fresh.0, &mut fresh.1);
+                assert!(canvas == whole, "{top} {shift} differs from a whole paint");
+            }
+            if !tall_bar {
+                // The first frame is painted whole. Moving the text by
+                // pixels or by lines repaints only what scrolled in, less
+                // than a whole paint; nothing, if nothing changed. A jump
+                // far away keeps nothing.
+                assert_eq!(repainted[0], 50);
+                assert!(
+                    repainted[1..6].iter().all(|&rows| rows <= 20),
+                    "{repainted:?}"
+                );
+                assert_eq!(repainted[7], 0);
+                assert_eq!(repainted[8], 40);
+            }
+        }
     }
 
     #[test]
