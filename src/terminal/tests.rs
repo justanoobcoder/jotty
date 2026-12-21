@@ -1,5 +1,7 @@
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
+use super::scroll_region::{Follow, FollowSteps, RegionMove};
 use super::{
     Cell, ClipboardWrite, Color, CursorShape, CursorStyle, DefaultColors, Extra, Fed,
     FinishedCommand, Flags, MAX_CLIPBOARD_BYTES, MAX_CLUSTER_CHARS, MAX_TITLE_CHARS, MouseEncoding,
@@ -3380,17 +3382,6 @@ fn full_reset_keeps_counting_synchronized_updates() {
 }
 
 #[test]
-fn full_reset_keeps_counting_scroll_region_moves() {
-    let mut t = lettered(6, 6);
-    osc2254(&mut t, "a=d:i=1:y=2:h=4");
-    osc2254(&mut t, "a=s:i=1:d=20");
-    let before = t.screen().scroll_region_moves();
-    assert_ne!(before, 0);
-    t.feed(b"\x1bc");
-    assert_eq!(t.screen().scroll_region_moves(), before);
-}
-
-#[test]
 fn every_entry_to_the_alternate_screen_starts_without_keyboard_flags() {
     for enter in ["\x1b[?47h", "\x1b[?1047h", "\x1b[?1049h"] {
         let mut t = term(10, 2);
@@ -4331,16 +4322,121 @@ fn images_taller_than_a_region_move_as_far_as_it_scrolls() {
     assert_eq!((p.line, p.region), (line - 10, 1));
 }
 
+/// The moves of cells regions made since the last call.
+fn region_moves(t: &mut Terminal) -> Vec<RegionMove> {
+    let mut moves = Vec::new();
+    t.screen_mut().take_region_moves(&mut moves);
+    moves
+}
+
+fn region_move(
+    (scrolled, scrolled_after): (u64, u64),
+    lines: RangeInclusive<isize>,
+    cols: RangeInclusive<usize>,
+    (down, right): (isize, isize),
+) -> RegionMove {
+    RegionMove {
+        scrolled,
+        scrolled_after,
+        lines,
+        cols,
+        down,
+        right,
+    }
+}
+
 #[test]
-fn moving_cells_is_counted_for_the_selection() {
+fn moving_cells_is_logged_for_what_follows_the_text() {
     let mut t = lettered(6, 6);
     osc2254(&mut t, "a=d:i=1:y=2:h=4");
-    let before = t.screen().scroll_region_moves();
+    assert!(region_moves(&mut t).is_empty());
+    osc2254(&mut t, "a=s:i=1:d=60");
+    assert_eq!(
+        region_moves(&mut t),
+        [region_move((0, 0), 1..=4, 0..=5, (-3, 0))]
+    );
+    // Taking them leaves none.
+    assert!(region_moves(&mut t).is_empty());
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(
+        region_moves(&mut t),
+        [region_move((0, 0), 1..=4, 0..=5, (1, 0))]
+    );
+    // A little more takes the next row, and a little more still only
+    // changes the offset.
     osc2254(&mut t, "a=s:i=1:d=3");
-    assert_eq!(t.screen().scroll_region_moves(), before + 1);
-    // Only the offset changes.
+    assert_eq!(region_moves(&mut t).len(), 1);
     osc2254(&mut t, "a=s:i=1:d=3");
-    assert_eq!(t.screen().scroll_region_moves(), before + 1);
+    assert!(region_moves(&mut t).is_empty());
+}
+
+#[test]
+fn a_horizontal_region_logs_the_columns_it_moves() {
+    let mut t = lettered(8, 4);
+    osc2254(&mut t, "a=d:i=1:o=h:x=2:w=4:y=1:h=2");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert_eq!(
+        region_moves(&mut t),
+        [region_move((0, 0), 0..=1, 1..=4, (0, -2))]
+    );
+}
+
+#[test]
+fn a_scrollback_region_logs_the_rows_it_takes_from_and_gives_to_the_history() {
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:h=3:k=1");
+    osc2254(&mut t, "a=s:i=1:d=40");
+    // The rows of the region and the history go up; those below stay.
+    assert_eq!(
+        region_moves(&mut t),
+        [region_move((0, 2), isize::MIN..=2, 0..=5, (-2, 0))]
+    );
+    // One pulled row comes back, the others are blank.
+    osc2254(&mut t, "a=s:i=1:d=-60");
+    assert_eq!(
+        region_moves(&mut t),
+        [
+            region_move((2, 0), isize::MIN..=2, 0..=5, (2, 0)),
+            region_move((0, 0), 0..=2, 0..=5, (1, 0)),
+        ]
+    );
+}
+
+#[test]
+fn the_steps_of_following_text_alternate_between_scrolls_and_moves() {
+    let a = region_move((2, 4), isize::MIN..=2, 0..=5, (-2, 0));
+    let b = region_move((6, 6), 1..=3, 0..=5, (1, 0));
+    let moves = [a.clone(), b.clone()];
+    let steps: Vec<_> = FollowSteps::new(&moves, 0, 9).collect();
+    assert_eq!(
+        steps,
+        [
+            Follow::Scroll(2),
+            Follow::Move(&a),
+            Follow::Scroll(2),
+            Follow::Move(&b),
+            Follow::Scroll(3),
+        ]
+    );
+    let steps: Vec<_> = FollowSteps::new(&[], 5, 3).collect();
+    assert_eq!(steps, [Follow::Scroll(-2)]);
+    assert_eq!(FollowSteps::new(&[], 5, 5).count(), 0);
+}
+
+#[test]
+fn a_reset_a_resize_and_a_switch_of_screens_forget_the_moves() {
+    for what in ["\x1bc", "\x1b[?1049h"] {
+        let mut t = lettered(6, 6);
+        osc2254(&mut t, "a=d:i=1:y=2:h=4");
+        osc2254(&mut t, "a=s:i=1:d=60");
+        t.feed(what.as_bytes());
+        assert!(region_moves(&mut t).is_empty(), "{what:?}");
+    }
+    let mut t = lettered(6, 6);
+    osc2254(&mut t, "a=d:i=1:y=2:h=4");
+    osc2254(&mut t, "a=s:i=1:d=60");
+    t.screen_mut().resize(6, 8);
+    assert!(region_moves(&mut t).is_empty());
 }
 
 #[test]

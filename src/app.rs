@@ -117,9 +117,9 @@ use crate::pty::{Foreground, Pty, WindowSize};
 use crate::pty_reader::PtyReader;
 use crate::renderer::{self, Frame, Renderer, Theme, gl, software};
 use crate::search::{self, Direction, Matches};
-use crate::selection::{Point, Selection, Unit};
+use crate::selection::{self, Point, Selection, Unit};
 use crate::terminal::graphics::{Decode, Decoded};
-use crate::terminal::scroll_region;
+use crate::terminal::scroll_region::{self, Follow, FollowSteps, RegionMove};
 use crate::terminal::{
     ClipboardWrite, CursorStyle, Fed, FinishedCommand, Flags, MAX_TITLE_CHARS, MouseEncoding,
     MouseMode, Notification, NotifyRequest, Screen, Terminal, truncate,
@@ -176,6 +176,23 @@ struct Search {
 }
 
 impl Search {
+    /// Follows the text over the `steps` output took it. A match that a
+    /// region moved only a part of, or out of its rectangle, is gone.
+    fn follow_output(&mut self, steps: FollowSteps<'_>, screen: &Screen) {
+        for step in steps.clone() {
+            match step {
+                Follow::Scroll(lines) => self.origin.line -= lines,
+                Follow::Move(mv) => self.origin = selection::land(self.origin, mv),
+            }
+        }
+        if let Some((start, end)) = self.found {
+            let mut found = Selection::span(start, end, Unit::Fixed);
+            self.found = found
+                .follow_output(screen, &[], steps)
+                .then(|| found.range());
+        }
+    }
+
     /// The text of the search bar.
     fn bar(&self) -> String {
         let status = if self.found.is_none() && !self.query.is_empty() {
@@ -438,8 +455,6 @@ struct BeforeOutput {
     alt: bool,
     selected: Option<Vec<(isize, u64)>>,
     marked: Vec<(isize, u64)>,
-    /// How many times a scroll region moved cells.
-    region_moves: u64,
 }
 
 /// Something a window asks of the whole application, done after the event
@@ -585,6 +600,9 @@ struct TermWindow {
     decode_jobs: u64,
     /// The loop source writing what the pty couldn't take yet, if any.
     pty_writer: Option<RegistrationToken>,
+    /// The moves regions made in the output being handled, kept to reuse
+    /// its room.
+    region_moves: Vec<RegionMove>,
 
     /// Window size in logical pixels and the scale factor, which is
     /// fractional with wp-fractional-scale.
@@ -1074,6 +1092,7 @@ impl TermWindow {
             fs_busy: false,
             decode_jobs: 0,
             pty_writer: None,
+            region_moves: Vec::new(),
             size,
             scale: 1.0,
             viewport,
@@ -1616,7 +1635,6 @@ impl TermWindow {
             alt: screen.is_alt_screen(),
             selected: self.selection.map(|s| s.live_rows(screen)),
             marked: self.file_marks.live_rows(screen),
-            region_moves: screen.scroll_region_moves(),
         }
     }
 
@@ -1629,7 +1647,6 @@ impl TermWindow {
             alt: alt_before,
             selected,
             marked,
-            region_moves,
         } = before;
         let screen = self.term.screen_mut();
         let responses = screen.take_responses();
@@ -1641,6 +1658,7 @@ impl TermWindow {
             .filter(|_| self.config.terminal.osc52);
         let finished_command = screen.take_finished_command();
         let dirty = screen.take_dirty();
+        screen.take_region_moves(&mut self.region_moves);
         if !responses.is_empty() {
             let written = self.pty.write_response(&responses);
             self.finish_send(written);
@@ -1704,12 +1722,15 @@ impl TermWindow {
             // Another buffer means other text; history and alternate
             // screens never share lines.
             let same_buffer = alt_before == screen.is_alt_screen();
-            // A region moved cells under the selection: it isn't moved
-            // along with them, so it goes.
-            let region_moved = screen.scroll_region_moves() != region_moves;
+            // What regions moved on another screen is not of this text.
+            let moves = if same_buffer {
+                &self.region_moves[..]
+            } else {
+                &[]
+            };
+            let steps = FollowSteps::new(moves, scrolled_before, screen.grid().scrolled);
             if let (Some(selection), Some(rows)) = (&mut self.selection, selected) {
-                let keep =
-                    same_buffer && !region_moved && selection.follow_output(screen, &rows, delta);
+                let keep = same_buffer && selection.follow_output(screen, &rows, steps.clone());
                 if !keep {
                     self.selection = None;
                     self.selecting = false;
@@ -1722,7 +1743,7 @@ impl TermWindow {
             }
             if let Some(vi) = &mut self.vi {
                 if same_buffer {
-                    vi.scroll(delta, screen);
+                    vi.follow_output(steps.clone(), screen);
                 } else {
                     // The anchor's text is on the other screen.
                     vi.end_visual();
@@ -1730,11 +1751,7 @@ impl TermWindow {
                 }
             }
             if let Some(search) = &mut self.search {
-                search.origin.line -= delta;
-                if let Some((start, end)) = &mut search.found {
-                    start.line -= delta;
-                    end.line -= delta;
-                }
+                search.follow_output(steps, screen);
             }
             // The selection shows the target hints picked, and goes with it.
             if let Some(hints) = &mut self.hints {
@@ -6780,6 +6797,59 @@ mod tests {
             found,
             Some(Some((Point { line: 0, col: 1 }, Point { line: 0, col: 1 })))
         );
+    }
+
+    /// A search at `origin` with the match `found` over a screen of rows
+    /// "row0" to "row5" whose region over `keys` scrolls by `scroll`,
+    /// followed over that.
+    fn followed(
+        keys: &str,
+        scroll: &str,
+        origin: Point,
+        found: (Point, Point),
+    ) -> (Point, Option<(Point, Point)>) {
+        let mut term = Terminal::new(6, 6, 100);
+        for row in 0..6 {
+            term.feed(format!("\x1b[{};1Hrow{row}", row + 1).as_bytes());
+        }
+        term.feed(format!("\x1b]2254;a=d:i=1:{keys}\x1b\\").as_bytes());
+        let scrolled = term.screen().grid().scrolled;
+        term.feed(format!("\x1b]2254;a=s:i=1:{scroll}\x1b\\").as_bytes());
+        let mut moves = Vec::new();
+        term.screen_mut().take_region_moves(&mut moves);
+        let mut search = Search {
+            query: "row".into(),
+            found: Some(found),
+            failed: None,
+            direction: Direction::Older,
+            origin,
+        };
+        let steps = FollowSteps::new(&moves, scrolled, term.screen().grid().scrolled);
+        search.follow_output(steps, term.screen());
+        (search.origin, search.found)
+    }
+
+    #[test]
+    fn a_search_follows_the_text_a_region_moves() {
+        let at = |line, col| Point { line, col };
+        // A match in the region goes up a row with it, one outside stays.
+        let (origin, found) = followed("y=3:h=3", "d=20", at(5, 5), (at(3, 0), at(3, 2)));
+        assert_eq!((origin, found), (at(5, 5), Some((at(2, 0), at(2, 2)))));
+        let (_, found) = followed("y=3:h=3", "d=20", at(5, 5), (at(0, 0), at(0, 2)));
+        assert_eq!(found, Some((at(0, 0), at(0, 2))));
+        // A match whose row went out of it is gone.
+        let (_, found) = followed("y=3:h=3", "d=20", at(5, 5), (at(2, 0), at(2, 2)));
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn a_search_below_a_region_that_uses_the_scrollback_stays_on_its_text() {
+        let at = |line, col| Point { line, col };
+        // The region puts two rows into the history.
+        let (origin, found) = followed("h=3:k=1", "d=40", at(5, 5), (at(4, 0), at(4, 2)));
+        assert_eq!((origin, found), (at(5, 5), Some((at(4, 0), at(4, 2)))));
+        let (origin, found) = followed("h=3:k=1", "d=40", at(1, 0), (at(0, 0), at(0, 2)));
+        assert_eq!((origin, found), (at(-1, 0), Some((at(-2, 0), at(-2, 2)))));
     }
 
     #[test]

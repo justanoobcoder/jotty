@@ -4,6 +4,7 @@
 
 use crate::search::Direction;
 use crate::selection::{self, Point, Selection, Unit};
+use crate::terminal::scroll_region::{Follow, FollowSteps};
 use crate::terminal::{Flags, Screen};
 
 /// A key, as vi mode sees it.
@@ -123,16 +124,39 @@ impl ViMode {
         })
     }
 
-    /// Follows the text after `lines` rows scrolled into the history.
-    pub fn scroll(&mut self, lines: isize, screen: &Screen) {
-        let top = top(screen);
-        self.cursor.line = (self.cursor.line - lines).max(top);
-        // An anchor that scrolled out of the history has no text left.
-        if let Some((_, anchor)) = &mut self.visual {
-            anchor.line -= lines;
-            if anchor.line < top {
-                self.visual = None;
+    /// Follows the text over the `steps` output took it: rows scrolled into
+    /// the history, and cells moved by regions. A cursor whose text a region
+    /// moved out of its rectangle stays at the edge of it; an anchor whose
+    /// text went ends visual mode.
+    pub fn follow_output(&mut self, steps: FollowSteps<'_>, screen: &Screen) {
+        for step in steps {
+            match step {
+                Follow::Scroll(lines) => {
+                    self.cursor.line -= lines;
+                    if let Some((_, anchor)) = &mut self.visual {
+                        anchor.line -= lines;
+                    }
+                }
+                Follow::Move(mv) => {
+                    self.cursor = selection::land(self.cursor, mv);
+                    if let Some((mode, anchor)) = self.visual
+                        && mv.contains(anchor.line, anchor.col)
+                    {
+                        let landed = selection::land(anchor, mv);
+                        let went_out = anchor.line.saturating_add(mv.down) != landed.line
+                            || anchor.col.saturating_add_signed(mv.right) != landed.col;
+                        self.visual = (!went_out).then_some((mode, landed));
+                    }
+                }
             }
+        }
+        let top = top(screen);
+        self.cursor.line = self.cursor.line.max(top);
+        // An anchor that scrolled out of the history has no text left.
+        if let Some((_, anchor)) = &self.visual
+            && anchor.line < top
+        {
+            self.visual = None;
         }
         // The line it is on now may be shorter.
         self.clamp(screen);
@@ -528,6 +552,7 @@ fn word_motion(screen: &Screen, p: Point, motion: char) -> Point {
 mod tests {
     use super::*;
     use crate::terminal::Terminal;
+    use crate::terminal::scroll_region::RegionMove;
 
     fn p(line: isize, col: usize) -> Point {
         Point { line, col }
@@ -768,9 +793,9 @@ mod tests {
     fn follows_scrolling() {
         let t = terminal();
         let mut vi = ViMode::new(p(1, 0));
-        vi.scroll(2, t.screen());
+        vi.follow_output(FollowSteps::new(&[], 0, 2), t.screen());
         assert_eq!(vi.cursor, p(-1, 0));
-        vi.scroll(10, t.screen());
+        vi.follow_output(FollowSteps::new(&[], 0, 10), t.screen());
         assert_eq!(vi.cursor, p(-2, 0));
     }
 
@@ -779,9 +804,9 @@ mod tests {
         let t = terminal();
         let mut vi = ViMode::new(p(0, 0));
         press(&mut vi, &t, "v");
-        vi.scroll(2, t.screen());
+        vi.follow_output(FollowSteps::new(&[], 0, 2), t.screen());
         assert_eq!(vi.visual(), Some(Visual::Char));
-        vi.scroll(1, t.screen());
+        vi.follow_output(FollowSteps::new(&[], 0, 1), t.screen());
         assert_eq!(vi.visual(), None);
     }
 
@@ -793,5 +818,68 @@ mod tests {
         press(&mut vi, &t, "jjhh");
         press(&mut vi, &t, "y");
         assert_eq!(vi.cursor, p(0, 1));
+    }
+
+    /// A screen of rows "row0" to "row5" with a region over the rows `keys`
+    /// defines, scrolled by `scroll`, and the steps of that scroll.
+    fn scrolled_region(keys: &str, scroll: &str) -> (Terminal, Vec<RegionMove>, u64) {
+        let mut t = Terminal::new(6, 6, 100);
+        for row in 0..6 {
+            t.feed(format!("\x1b[{};1Hrow{row}", row + 1).as_bytes());
+        }
+        t.feed(format!("\x1b]2254;a=d:i=1:{keys}\x1b\\").as_bytes());
+        let scrolled = t.screen().grid().scrolled;
+        t.feed(format!("\x1b]2254;a=s:i=1:{scroll}\x1b\\").as_bytes());
+        let mut moves = Vec::new();
+        t.screen_mut().take_region_moves(&mut moves);
+        (t, moves, scrolled)
+    }
+
+    #[test]
+    fn the_cursor_follows_the_text_a_region_moves() {
+        let (t, moves, scrolled) = scrolled_region("y=3:h=3", "d=20");
+        let steps = || FollowSteps::new(&moves, scrolled, t.screen().grid().scrolled);
+        // In the region (rows 2 to 4): up a row, to the edge when its row
+        // went out. Outside: where it was.
+        for (from, to) in [(3, 2), (2, 2), (4, 3), (1, 1), (5, 5)] {
+            let mut vi = ViMode::new(p(from, 1));
+            vi.follow_output(steps(), t.screen());
+            assert_eq!(vi.cursor, p(to, 1), "from line {from}");
+        }
+    }
+
+    #[test]
+    fn visual_mode_ends_when_the_text_of_its_anchor_leaves_the_region() {
+        let (t, moves, scrolled) = scrolled_region("y=3:h=3", "d=20");
+        let steps = || FollowSteps::new(&moves, scrolled, t.screen().grid().scrolled);
+        let mut vi = ViMode::new(p(3, 0));
+        vi.key(t.screen(), Key::Char('v'));
+        vi.cursor = p(4, 0);
+        vi.follow_output(steps(), t.screen());
+        assert_eq!((vi.cursor, vi.visual()), (p(3, 0), Some(Visual::Char)));
+        assert_eq!(
+            vi.selection(t.screen()).unwrap().range(),
+            (p(2, 0), p(3, 0))
+        );
+        // The anchor on the row that went out.
+        let mut vi = ViMode::new(p(2, 0));
+        vi.key(t.screen(), Key::Char('v'));
+        vi.cursor = p(4, 0);
+        vi.follow_output(steps(), t.screen());
+        assert_eq!(vi.visual(), None);
+    }
+
+    #[test]
+    fn the_cursor_below_a_region_that_uses_the_scrollback_stays_on_its_text() {
+        let (t, moves, scrolled) = scrolled_region("h=3:k=1", "d=40");
+        assert_eq!(t.screen().grid().scrolled - scrolled, 2);
+        let steps = || FollowSteps::new(&moves, scrolled, t.screen().grid().scrolled);
+        // The rows of the region went up by two, those below stayed.
+        let mut vi = ViMode::new(p(4, 1));
+        vi.follow_output(steps(), t.screen());
+        assert_eq!(vi.cursor, p(4, 1));
+        let mut vi = ViMode::new(p(1, 1));
+        vi.follow_output(steps(), t.screen());
+        assert_eq!(vi.cursor, p(-1, 1));
     }
 }

@@ -20,7 +20,7 @@ use graphics::Graphics;
 pub use grid::{Cell, Color, Extra, Flags, Grid, Mark, Row, RowRef, Underline};
 pub use icon::{Icon, IconData};
 use osc99::Osc99;
-use scroll_region::ScrollRegion;
+use scroll_region::{RegionMove, ScrollRegion};
 use strings::{StringTable, Table};
 use unicode_segmentation::GraphemeCursor;
 use vte::{Params, Perform};
@@ -597,8 +597,8 @@ pub struct Screen {
     cell_size: (u32, u32),
     /// The smooth scroll regions of the screen in use (OSC 2254).
     scroll_regions: Vec<ScrollRegion>,
-    /// How many times a region moved cells.
-    scroll_region_moves: u64,
+    /// The moves of cells regions made since they were last taken.
+    region_moves: Vec<RegionMove>,
     /// Kitty keyboard protocol flags of the primary and alternate screen,
     /// with the flags saved by pushes.
     keyboard: [KeyboardFlags; 2],
@@ -1008,7 +1008,7 @@ impl Screen {
             graphics: Default::default(),
             cell_size: (10, 20),
             scroll_regions: Vec::new(),
-            scroll_region_moves: 0,
+            region_moves: Vec::new(),
             keyboard: Default::default(),
         }
     }
@@ -2118,6 +2118,8 @@ impl Screen {
             return;
         }
         self.fit_scroll_regions(cols, rows);
+        // Their lines are not those of the resized screen.
+        self.region_moves.clear();
 
         // Positions of the last printed character are stale.
         self.last_printed = None;
@@ -2933,6 +2935,8 @@ impl Screen {
             return;
         }
         self.remove_scroll_regions();
+        // Moves on the other screen are not of the text that follows.
+        self.region_moves.clear();
         self.alt_active = on;
         if on {
             // Whatever the program before set is not for this one.
@@ -3171,9 +3175,6 @@ impl Screen {
         let bell = self.bell;
         // The window tells synchronized updates apart by this number.
         let synchronized_updates = self.synchronized_updates;
-        // Likewise for the selection, which a count that goes back would
-        // not tell apart from one that never changed.
-        let scroll_region_moves = self.scroll_region_moves;
         *self = Screen::new(self.cols, self.rows, scrollback);
         self.set_default_colors(default_colors);
         self.set_default_cursor_style(default_cursor_style);
@@ -3188,7 +3189,6 @@ impl Screen {
         self.title_changed = title_changed;
         self.bell = bell;
         self.synchronized_updates = synchronized_updates;
-        self.scroll_region_moves = scroll_region_moves;
     }
 
     /// The current attributes as SGR parameters, for DECRQSS replies.

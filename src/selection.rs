@@ -4,6 +4,7 @@
 //! lines are in the scrollback history. Scrolling the view therefore does
 //! not move a selection; new output clears it.
 
+use crate::terminal::scroll_region::{Follow, FollowSteps, RegionMove};
 use crate::terminal::{Cell, Flags, Screen};
 
 /// Characters that end a word for double-click selection by default,
@@ -36,6 +37,18 @@ pub(crate) fn row_hash(screen: &Screen, line: isize) -> Option<u64> {
 pub struct Point {
     pub line: isize,
     pub col: usize,
+}
+
+/// Where `p` goes when a region moves cells: along with them when it is
+/// one, kept in the rectangle (a position whose text went out of it stays at
+/// its edge), or where it was.
+#[must_use]
+pub fn land(p: Point, mv: &RegionMove) -> Point {
+    if !mv.contains(p.line, p.col) {
+        return p;
+    }
+    let (line, col) = mv.land(p.line, p.col);
+    Point { line, col }
 }
 
 /// First and last cell of the word under `at`, following soft-wrapped
@@ -249,20 +262,137 @@ impl Selection {
     }
 
     /// Updates the selection after output, given the `live_rows` from
-    /// before it and how many rows scrolled into the history meanwhile.
-    /// The selection follows its rows; it is dropped (`false`) when
-    /// selected text changed or scrolled out of the history.
+    /// before it and the `steps` the text took: scrolls into the history
+    /// and cells that regions moved. The selection follows its rows; it is
+    /// dropped (`false`) when selected text changed (but not where a region
+    /// moved cells, which is not looked at), scrolled out of the history,
+    /// or a region moved only a part of it (see `follow_move`).
     pub fn follow_output(
         &mut self,
         screen: &Screen,
         before: &[(isize, u64)],
-        scrolled: isize,
+        steps: FollowSteps<'_>,
     ) -> bool {
-        self.scroll(scrolled);
+        for step in steps.clone() {
+            match step {
+                Follow::Scroll(lines) => self.scroll(lines),
+                Follow::Move(mv) => {
+                    if !self.follow_move(mv, screen.cols()) {
+                        return false;
+                    }
+                }
+            }
+        }
         screen.row_at(self.range().0.line).is_some()
-            && before
+            && before.iter().all(|&(line, hash)| {
+                let mut line = line;
+                for step in steps.clone() {
+                    match step {
+                        Follow::Scroll(lines) => line -= lines,
+                        // What a region moved was not left as it was.
+                        Follow::Move(mv) if mv.lines.contains(&line) => return true,
+                        Follow::Move(_) => {}
+                    }
+                }
+                row_hash(screen, line) == Some(hash)
+            })
+    }
+
+    /// Follows the cells a region moved, on a screen `width` columns wide.
+    /// Without any selected cell in the moved rectangle it stays as it is.
+    /// With all of them, it moves along, and what goes out of the rectangle
+    /// is cut off. Otherwise (or when nothing is left) it can't be told
+    /// where the text went, and this returns `false`.
+    fn follow_move(&mut self, mv: &RegionMove, width: usize) -> bool {
+        let (start, end) = self.range();
+        let lo = start.line.max(*mv.lines.start());
+        let hi = end.line.min(*mv.lines.end());
+        if lo > hi {
+            return true;
+        }
+        // The columns selected on `line`.
+        let (left, right) = if self.block {
+            self.columns()
+        } else {
+            (0, width.saturating_sub(1))
+        };
+        let selected = |line: isize| {
+            if self.block {
+                (left, right)
+            } else {
+                (
+                    if line == start.line { start.col } else { left },
+                    if line == end.line { end.col } else { right },
+                )
+            }
+        };
+        // Only the first and last lines, and one between, can differ.
+        let samples = [Some(lo), Some(hi), (lo + 1 < hi).then_some(lo + 1)];
+        let (first, last) = (*mv.cols.start(), *mv.cols.end());
+        let touched = samples
+            .iter()
+            .flatten()
+            .any(|&line| selected(line).0 <= last && selected(line).1 >= first);
+        if !touched {
+            return true;
+        }
+        let inside = lo == start.line
+            && hi == end.line
+            && samples
                 .iter()
-                .all(|&(line, hash)| row_hash(screen, line - scrolled) == Some(hash))
+                .flatten()
+                .all(|&line| first <= selected(line).0 && selected(line).1 <= last);
+        if !inside {
+            return false;
+        }
+        let multiline = start.line != end.line;
+        if mv.right != 0 {
+            // Only a row of cells can slide along its row.
+            if multiline && !self.block {
+                return false;
+            }
+            let (from, to) = selected(start.line);
+            let slid = (
+                from.saturating_add_signed(mv.right),
+                to.saturating_add_signed(mv.right),
+            );
+            if slid.1 < first || slid.0 > last {
+                return false;
+            }
+        } else {
+            let (first_line, last_line) = (*mv.lines.start(), *mv.lines.end());
+            if end.line.saturating_add(mv.down) < first_line
+                || start.line.saturating_add(mv.down) > last_line
+            {
+                return false;
+            }
+        }
+        let (first_line, last_line) = (*mv.lines.start(), *mv.lines.end());
+        let block = self.block;
+        for p in [
+            &mut self.anchor,
+            &mut self.head,
+            &mut self.origin.0,
+            &mut self.origin.1,
+        ] {
+            let line = p.line.saturating_add(mv.down);
+            let col = p.col.saturating_add_signed(mv.right).clamp(first, last);
+            *p = if line < first_line {
+                // Cut off at the start of the rectangle.
+                Point {
+                    line: first_line,
+                    col: if block { p.col } else { first },
+                }
+            } else if line > last_line {
+                Point {
+                    line: last_line,
+                    col: if block { p.col } else { last },
+                }
+            } else {
+                Point { line, col }
+            };
+        }
+        true
     }
 
     /// Whether nothing is selected: a click that didn't drag.
@@ -508,7 +638,7 @@ mod tests {
         t.feed(b"x\r\ny\r\n");
         let delta = (t.screen().grid().scrolled - scrolled) as isize;
         assert_eq!(delta, 2);
-        assert!(s.follow_output(t.screen(), &before, delta));
+        assert!(s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, delta as u64)));
         assert_eq!(s.text(t.screen()), "two");
         assert_eq!(s.range().0.line, -1);
     }
@@ -520,12 +650,12 @@ mod tests {
         let mut s = Selection::word(t.screen(), p(1, 0), DEFAULT_WORD_DELIMITERS).unwrap();
         let before = s.live_rows(t.screen());
         t.feed(b"\rTWO");
-        assert!(!s.follow_output(t.screen(), &before, 0));
+        assert!(!s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, 0)));
         // Output elsewhere keeps it.
         let mut s = Selection::word(t.screen(), p(0, 0), DEFAULT_WORD_DELIMITERS).unwrap();
         let before = s.live_rows(t.screen());
         t.feed(b"!");
-        assert!(s.follow_output(t.screen(), &before, 0));
+        assert!(s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, 0)));
     }
 
     #[test]
@@ -535,7 +665,7 @@ mod tests {
         let mut s = Selection::word(t.screen(), p(0, 0), DEFAULT_WORD_DELIMITERS).unwrap();
         let before = s.live_rows(t.screen());
         t.feed(b"a\r\nb\r\nc\r\n");
-        assert!(!s.follow_output(t.screen(), &before, 3));
+        assert!(!s.follow_output(t.screen(), &before, FollowSteps::new(&[], 0, 3)));
     }
 
     #[test]
@@ -592,5 +722,134 @@ mod tests {
         let mut s = Selection::new(p(0, 0));
         s.update(p(0, 3));
         assert_eq!(s.text(t.screen()), "a中b");
+    }
+
+    /// A screen of rows "row0" to "row5".
+    fn rows_terminal() -> Terminal {
+        let mut t = Terminal::new(6, 6, 100);
+        for row in 0..6 {
+            t.feed(format!("\x1b[{};1Hrow{row}", row + 1).as_bytes());
+        }
+        t
+    }
+
+    /// Runs the OSC 2254 command `keys` and follows `s` over it, as the
+    /// window does after output: whether the selection is kept.
+    fn follow_region(t: &mut Terminal, s: &mut Selection, keys: &str) -> bool {
+        let before = s.live_rows(t.screen());
+        let scrolled = t.screen().grid().scrolled;
+        t.feed(format!("\x1b]2254;{keys}\x1b\\").as_bytes());
+        let mut moves = Vec::new();
+        t.screen_mut().take_region_moves(&mut moves);
+        let steps = FollowSteps::new(&moves, scrolled, t.screen().grid().scrolled);
+        s.follow_output(t.screen(), &before, steps)
+    }
+
+    #[test]
+    fn a_selection_outside_a_moved_region_stays() {
+        let mut t = rows_terminal();
+        // Rows 2 to 4, and the selection is on row 0, row 5 and the history.
+        follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=d:i=1:y=3:h=3");
+        for row in [0, 5] {
+            let mut s = Selection::word(t.screen(), p(row, 1), DEFAULT_WORD_DELIMITERS).unwrap();
+            assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+            assert_eq!(s.range().0.line, row);
+            assert_eq!(s.text(t.screen()), format!("row{row}"));
+            follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=s:i=1:d=-20");
+        }
+    }
+
+    #[test]
+    fn a_selection_inside_a_moved_region_moves_with_it() {
+        let mut t = rows_terminal();
+        follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=d:i=1:y=3:h=3");
+        let mut s = Selection::word(t.screen(), p(3, 1), DEFAULT_WORD_DELIMITERS).unwrap();
+        // Up one row.
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        assert_eq!(s.range(), (p(2, 0), p(2, 3)));
+        assert_eq!(s.text(t.screen()), "row3");
+        // And back down.
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=-20"));
+        assert_eq!(s.range(), (p(3, 0), p(3, 3)));
+    }
+
+    #[test]
+    fn a_selection_moves_along_a_horizontal_region() {
+        let mut t = Terminal::new(8, 2, 100);
+        t.feed(b"abcdefgh");
+        // Columns 2 to 7 of the first row.
+        t.feed(b"\x1b]2254;a=d:i=1:o=h:x=3:w=6:y=1:h=1\x1b\\");
+        let mut s = Selection::span(p(0, 4), p(0, 5), Unit::Fixed);
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        assert_eq!(s.text(t.screen()), "ef");
+        assert_eq!(s.range(), (p(0, 2), p(0, 3)));
+        // A selection that is only partly in the region is not followed.
+        let mut s = Selection::span(p(0, 0), p(0, 3), Unit::Fixed);
+        assert!(!follow_region(&mut t, &mut s, "a=s:i=1:d=10"));
+    }
+
+    #[test]
+    fn a_selection_moved_partly_out_of_a_region_is_cut() {
+        let mut t = rows_terminal();
+        follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=d:i=1:y=3:h=3");
+        // Rows 2 and 3: the text of row 2 goes out at the top.
+        let mut s = Selection::span(p(2, 0), p(3, 5), Unit::Fixed);
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        assert_eq!(s.range(), (p(2, 0), p(2, 5)));
+        assert_eq!(s.text(t.screen()), "row3");
+        // The text of the last row goes out at the bottom when moving down.
+        let mut s = Selection::span(p(3, 0), p(4, 5), Unit::Fixed);
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=-20"));
+        assert_eq!(s.range(), (p(4, 0), p(4, 5)));
+    }
+
+    #[test]
+    fn a_selection_moved_wholly_out_of_a_region_is_dropped() {
+        let mut t = rows_terminal();
+        follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=d:i=1:y=3:h=3");
+        let mut s = Selection::word(t.screen(), p(2, 1), DEFAULT_WORD_DELIMITERS).unwrap();
+        assert!(!follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+    }
+
+    #[test]
+    fn a_selection_partly_in_a_region_is_dropped() {
+        let mut t = rows_terminal();
+        follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=d:i=1:y=3:h=3");
+        // From a row above to a row of the region.
+        let mut s = Selection::span(p(1, 0), p(3, 2), Unit::Fixed);
+        assert!(!follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        // The text of a region that is narrower than the screen.
+        let mut t = rows_terminal();
+        follow_region(
+            &mut t,
+            &mut Selection::new(p(0, 0)),
+            "a=d:i=1:x=2:w=3:y=3:h=3",
+        );
+        let mut s = Selection::span(p(3, 0), p(3, 3), Unit::Fixed);
+        assert!(!follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        let mut s = Selection::span(p(3, 1), p(3, 3), Unit::Fixed);
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        assert_eq!(s.range(), (p(2, 1), p(2, 3)));
+        // A block is cut to the lines that stay, keeping its columns.
+        let mut s = Selection::block(p(2, 1), p(3, 2));
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=20"));
+        assert_eq!(s.range(), (p(2, 1), p(2, 2)));
+    }
+
+    #[test]
+    fn a_selection_stays_on_the_rows_below_a_region_that_uses_the_scrollback() {
+        let mut t = rows_terminal();
+        follow_region(&mut t, &mut Selection::new(p(0, 0)), "a=d:i=1:h=3:k=1");
+        // The rows of the region go into the history, and the selection
+        // in the rows after it keeps its text, not its distance to the top.
+        let mut s = Selection::word(t.screen(), p(4, 1), DEFAULT_WORD_DELIMITERS).unwrap();
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=40"));
+        assert_eq!(s.range().0.line, 4);
+        assert_eq!(s.text(t.screen()), "row4");
+        // What is in the region goes with the history.
+        let mut s = Selection::word(t.screen(), p(0, 1), DEFAULT_WORD_DELIMITERS).unwrap();
+        assert!(follow_region(&mut t, &mut s, "a=s:i=1:d=-20"));
+        assert_eq!(s.range().0.line, 1);
+        assert_eq!(s.text(t.screen()), "row2");
     }
 }

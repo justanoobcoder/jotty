@@ -17,6 +17,7 @@
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
+use std::{mem, slice};
 
 use super::Screen;
 use super::graphics::RegionWindow;
@@ -52,6 +53,120 @@ impl Rect {
             && other.col < self.col + self.cols
             && self.row < other.row + other.rows
             && other.row < self.row + self.rows
+    }
+}
+
+/// Text that a region moved: the cells of a rectangle went by whole lines
+/// (rows, or columns for a horizontal region). Text that would leave the
+/// rectangle is gone, what is outside it stays. A region that uses the
+/// scrollback also moves what is in the history above it, and the lines
+/// that go in and out of the history change [`Grid::scrolled`](super::grid::Grid::scrolled).
+///
+/// Lines are screen lines (0 is the top row of the screen, negative lines
+/// are in the history) as of just before the move.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionMove {
+    /// The grid's `scrolled` just before the move.
+    pub scrolled: u64,
+    /// The grid's `scrolled` just after it.
+    pub scrolled_after: u64,
+    /// The lines of the rectangle, for a region that uses the scrollback
+    /// from the oldest line of the history.
+    pub lines: RangeInclusive<isize>,
+    /// The columns of the rectangle.
+    pub cols: RangeInclusive<usize>,
+    /// How many lines the cells went down (up when negative).
+    pub down: isize,
+    /// How many columns the cells went right (left when negative).
+    pub right: isize,
+}
+
+impl RegionMove {
+    /// Whether the cell at `line` and `col` was moved.
+    #[must_use]
+    pub fn contains(&self, line: isize, col: usize) -> bool {
+        self.lines.contains(&line) && self.cols.contains(&col)
+    }
+
+    /// Where the cell at `line` and `col` goes, kept in the rectangle: a
+    /// position whose text went out of it stays at its edge.
+    #[must_use]
+    pub fn land(&self, line: isize, col: usize) -> (isize, usize) {
+        let (first, last) = (*self.lines.start(), *self.lines.end());
+        let (left, right) = (*self.cols.start(), *self.cols.end());
+        (
+            line.saturating_add(self.down).clamp(first, last),
+            col.saturating_add_signed(self.right).clamp(left, right),
+        )
+    }
+}
+
+/// One step in following text over the output of a read: the screen
+/// scrolled, or a region moved cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Follow<'a> {
+    /// This many rows scrolled into the history (out of it when negative):
+    /// the lines of everything go up by that much.
+    Scroll(isize),
+    /// A region moved cells. Its own change of `scrolled` is part of it.
+    Move(&'a RegionMove),
+}
+
+/// The steps from `scrolled` before output to `scrolled` after it, with the
+/// `moves` the regions made in between, in order. Without any, it is the one
+/// scroll by the difference.
+#[derive(Debug, Clone)]
+pub struct FollowSteps<'a> {
+    moves: slice::Iter<'a, RegionMove>,
+    /// The `scrolled` the steps so far lead to.
+    at: u64,
+    end: u64,
+    /// The move that comes after the scroll just returned.
+    next: Option<&'a RegionMove>,
+    done: bool,
+}
+
+impl<'a> FollowSteps<'a> {
+    /// The steps over `moves`, from a grid with `scrolled` rows scrolled
+    /// off to one with `end`.
+    #[must_use]
+    pub fn new(moves: &'a [RegionMove], scrolled: u64, end: u64) -> Self {
+        FollowSteps {
+            moves: moves.iter(),
+            at: scrolled,
+            end,
+            next: None,
+            done: false,
+        }
+    }
+}
+
+impl<'a> Iterator for FollowSteps<'a> {
+    type Item = Follow<'a>;
+
+    fn next(&mut self) -> Option<Follow<'a>> {
+        if let Some(mv) = self.next.take() {
+            self.at = mv.scrolled_after;
+            return Some(Follow::Move(mv));
+        }
+        if self.done {
+            return None;
+        }
+        let (target, next) = match self.moves.next() {
+            Some(mv) => (mv.scrolled, Some(mv)),
+            None => {
+                self.done = true;
+                (self.end, None)
+            }
+        };
+        self.next = next;
+        let by = target.wrapping_sub(self.at) as isize;
+        self.at = target;
+        if by != 0 {
+            Some(Follow::Scroll(by))
+        } else {
+            self.next()
+        }
     }
 }
 
@@ -485,11 +600,32 @@ impl Screen {
         }
     }
 
-    /// How many times a region moved cells, which the selection doesn't
-    /// follow.
-    #[must_use]
-    pub fn scroll_region_moves(&self) -> u64 {
-        self.scroll_region_moves
+    /// Replaces `into` with the moves regions made since the last call, in
+    /// order, for what follows the text. Both vectors keep their capacity.
+    pub fn take_region_moves(&mut self, into: &mut Vec<RegionMove>) {
+        into.clear();
+        mem::swap(into, &mut self.region_moves);
+    }
+
+    /// Notes that the cells in `lines` and `cols` went `down` lines and
+    /// `right` columns, with the grid's `scrolled` at `scrolled` before and
+    /// where it is now after.
+    fn log_region_move(
+        &mut self,
+        lines: RangeInclusive<isize>,
+        cols: RangeInclusive<usize>,
+        (down, right): (isize, isize),
+        scrolled: u64,
+    ) {
+        let scrolled_after = self.grid().scrolled;
+        self.region_moves.push(RegionMove {
+            scrolled,
+            scrolled_after,
+            lines,
+            cols,
+            down,
+            right,
+        });
     }
 
     /// Removes all regions, as a reset or a switch between the screens does.
@@ -899,7 +1035,6 @@ impl Screen {
             self.graphics_mut()
                 .scroll_region(region.id, &window, n.clamp(-FAR, FAR));
         }
-        self.scroll_region_moves += 1;
         self.last_printed = None;
         self.cluster_start = None;
         self.dirty = true;
@@ -909,6 +1044,18 @@ impl Screen {
     fn shift_lines(&mut self, region: &mut ScrollRegion, m: usize, up: bool) {
         let len = region.len();
         let blank = Cell::blank(&self.cursor.template);
+        let scrolled = self.grid().scrolled;
+        let r = region.rect;
+        let by = if up { -(m as isize) } else { m as isize };
+        self.log_region_move(
+            (r.row as isize)..=((r.row + r.rows - 1) as isize),
+            r.col..=(r.col + r.cols - 1),
+            match region.orientation {
+                Orientation::Vertical => (by, 0),
+                Orientation::Horizontal => (0, by),
+            },
+            scrolled,
+        );
         // The lines the other side drops to stay within its capacity hold
         // the ones that leave, rather than new allocations.
         let mut spare: Vec<Vec<Cell>> = Vec::new();
@@ -980,9 +1127,19 @@ impl Screen {
         let len = region.len();
         let bottom = len - 1;
         let template = self.cursor.template;
+        let start = self.grid().scrolled;
+        let width = self.cols;
         if up {
             let top = self.top_line();
             self.scroll_within(bottom, |screen| screen.scroll_up(m));
+            // What is in the history goes up with the rows, what is below
+            // the region stays.
+            self.log_region_move(
+                isize::MIN..=bottom as isize,
+                0..=width - 1,
+                (-(m as isize), 0),
+                start,
+            );
             // The rows kept after the region keep their lines, which
             // scrolling the screen moved.
             let scrolled = self.top_line() - top;
@@ -997,6 +1154,7 @@ impl Screen {
             return;
         }
         let leaving: Vec<_> = (len - m..len).map(|i| self.read_line(region, i)).collect();
+        let (mut pulls, mut blanks) = (0, 0);
         for _ in 0..m {
             if region.pulled > 0 {
                 let line = self.top_line();
@@ -1014,14 +1172,39 @@ impl Screen {
                     // The view keeps its lines: the history is a row shorter.
                     self.display_offset = self.display_offset.saturating_sub(1);
                     self.clamp_view();
+                    pulls += 1;
                     continue;
                 }
                 region.pulled = 0;
             }
+            if blanks == 0 && pulls > 0 {
+                self.log_pulls(bottom, pulls, start);
+            }
+            blanks += 1;
             let leaving_line = self.top_line() + bottom as i64;
             self.graphics_mut().keep_leaving(region.id, leaving_line);
             self.scroll_within(bottom, |screen| screen.scroll_down(1));
         }
+        if blanks > 0 {
+            // The history stayed as it was: only the rows moved.
+            let scrolled = self.grid().scrolled;
+            self.log_region_move(0..=bottom as isize, 0..=width - 1, (blanks, 0), scrolled);
+        } else if pulls > 0 {
+            self.log_pulls(bottom, pulls, start);
+        }
         region.keep_after(leaving);
+    }
+
+    /// Notes that `pulls` rows came back from the history into a region
+    /// ending at row `bottom`, taking along what is in the history and the
+    /// rows of the region, and that the grid's `scrolled` was `start`.
+    fn log_pulls(&mut self, bottom: usize, pulls: isize, start: u64) {
+        let width = self.cols;
+        self.log_region_move(
+            isize::MIN..=bottom as isize,
+            0..=width - 1,
+            (pulls, 0),
+            start,
+        );
     }
 }
