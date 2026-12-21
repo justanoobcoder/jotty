@@ -1191,6 +1191,12 @@ impl Screen {
         }
     }
 
+    /// Shows the live screen.
+    fn reset_view(&mut self) {
+        self.display_offset = 0;
+        self.scroll_px = 0;
+    }
+
     /// Keeps the view within the primary screen's history. At its top the
     /// pixel offset is dropped, as it would come back when the history grows.
     fn clamp_view(&mut self) {
@@ -2166,8 +2172,7 @@ impl Screen {
         self.tabs.truncate(cols);
         self.tabs
             .extend((old_cols..cols).map(|c| c % 8 == 0 && c != 0));
-        self.display_offset = 0;
-        self.scroll_px = 0;
+        self.reset_view();
         self.dirty = true;
     }
 
@@ -2941,8 +2946,7 @@ impl Screen {
             // saying its pane stopped reading a password, this does.
             self.password_prompt = false;
         }
-        self.display_offset = 0;
-        self.scroll_px = 0;
+        self.reset_view();
         self.dirty = true;
     }
 
@@ -3523,8 +3527,7 @@ impl Perform for Screen {
                     }
                     3 => {
                         self.grid_mut().clear_history();
-                        self.display_offset = 0;
-                        self.scroll_px = 0;
+                        self.reset_view();
                         let top = self.top_line();
                         self.graphics_mut().clear(i64::MIN, top);
                     }

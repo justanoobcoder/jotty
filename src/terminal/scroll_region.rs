@@ -492,7 +492,7 @@ impl Screen {
         self.scroll_region_moves
     }
 
-    /// Removes all regions, as the end of the font size and the screen
+    /// Removes all regions, as a change of the cell size or the screen
     /// size, which their offsets depend on, does.
     pub fn remove_scroll_regions(&mut self) {
         while !self.scroll_regions.is_empty() {
@@ -734,6 +734,20 @@ impl Screen {
         }
     }
 
+    /// Sets every cell of line `i` of `region` to `cell`.
+    fn fill_line(&mut self, region: &ScrollRegion, i: usize, cell: Cell) {
+        let r = region.rect;
+        let rows = &mut self.grid_mut().rows;
+        match region.orientation {
+            Orientation::Vertical => rows[r.row + i].cells_in(r.col..r.col + r.cols).fill(cell),
+            Orientation::Horizontal => {
+                for row in r.row..r.row + r.rows {
+                    *rows[row].cell_mut(r.col + i) = cell;
+                }
+            }
+        }
+    }
+
     /// Blanks the wide characters that cross the left and right edges of
     /// `rect`, which moving its cells would tear apart.
     fn remove_crossing_wide_chars(&mut self, rect: Rect) {
@@ -820,35 +834,68 @@ impl Screen {
     /// Moves the lines of `region` by `m`, at most its lines, up when `up`.
     fn shift_lines(&mut self, region: &mut ScrollRegion, m: usize, up: bool) {
         let len = region.len();
-        let blank = vec![Cell::blank(&self.cursor.template); region.line_width()];
+        let blank = Cell::blank(&self.cursor.template);
+        // The lines the other side drops to stay within its capacity hold
+        // the ones that leave, rather than new allocations.
+        let mut spare: Vec<Vec<Cell>> = Vec::new();
         if up {
-            let leaving: Vec<_> = (0..m).map(|i| self.read_line(region, i)).collect();
-            let mut line = Vec::with_capacity(blank.len());
+            while region.before.len() + m > region.capacity
+                && let Some(line) = region.before.pop_front()
+            {
+                spare.push(line);
+            }
+            for i in 0..m {
+                let mut line = spare.pop().unwrap_or_default();
+                self.read_line_into(region, i, &mut line);
+                region.before.push_back(line);
+            }
+            let mut line = spare.pop().unwrap_or_default();
             for i in 0..len - m {
                 self.read_line_into(region, i + m, &mut line);
                 self.write_line(region, i, &line);
             }
             for i in 0..m {
-                let line = region.after.pop_front();
-                self.write_line(region, len - m + i, line.as_ref().unwrap_or(&blank));
+                match region.after.pop_front() {
+                    Some(line) => self.write_line(region, len - m + i, &line),
+                    None => self.fill_line(region, len - m + i, blank),
+                }
             }
-            region.before.extend(leaving);
             while region.before.len() > region.capacity {
                 region.before.pop_front();
             }
         } else {
-            let leaving: Vec<_> = (len - m..len).map(|i| self.read_line(region, i)).collect();
-            let mut line = Vec::with_capacity(blank.len());
+            while region.after.len() + m > region.capacity
+                && let Some(line) = region.after.pop_back()
+            {
+                spare.push(line);
+            }
+            for i in (len - m..len).rev() {
+                let mut line = spare.pop().unwrap_or_default();
+                self.read_line_into(region, i, &mut line);
+                region.after.push_front(line);
+            }
+            let mut line = spare.pop().unwrap_or_default();
             for i in (m..len).rev() {
                 self.read_line_into(region, i - m, &mut line);
                 self.write_line(region, i, &line);
             }
             for i in (0..m).rev() {
-                let line = region.before.pop_back();
-                self.write_line(region, i, line.as_ref().unwrap_or(&blank));
+                match region.before.pop_back() {
+                    Some(line) => self.write_line(region, i, &line),
+                    None => self.fill_line(region, i, blank),
+                }
             }
-            region.keep_after(leaving);
+            region.after.truncate(region.capacity);
         }
+    }
+
+    /// Runs `scroll` with the scrolling region set to the rows up to
+    /// `bottom`, then restores the margins.
+    fn scroll_within(&mut self, bottom: usize, scroll: impl FnOnce(&mut Self)) {
+        let margins = (self.scroll_top, self.scroll_bottom);
+        (self.scroll_top, self.scroll_bottom) = (0, bottom);
+        scroll(self);
+        (self.scroll_top, self.scroll_bottom) = margins;
     }
 
     /// Like `shift_lines` for a region at the top of the main screen, as
@@ -857,12 +904,8 @@ impl Screen {
         let len = region.len();
         let bottom = len - 1;
         let template = self.cursor.template;
-        let (top_margin, bottom_margin) = (self.scroll_top, self.scroll_bottom);
         if up {
-            self.scroll_top = 0;
-            self.scroll_bottom = bottom;
-            self.scroll_up(m);
-            (self.scroll_top, self.scroll_bottom) = (top_margin, bottom_margin);
+            self.scroll_within(bottom, |screen| screen.scroll_up(m));
             region.pulled = (region.pulled + m).min(self.primary.max_history);
             for i in 0..m {
                 if let Some(line) = region.after.pop_front() {
@@ -890,10 +933,7 @@ impl Screen {
                 }
                 region.pulled = 0;
             }
-            self.scroll_top = 0;
-            self.scroll_bottom = bottom;
-            self.scroll_down(1);
-            (self.scroll_top, self.scroll_bottom) = (top_margin, bottom_margin);
+            self.scroll_within(bottom, |screen| screen.scroll_down(1));
         }
         region.keep_after(leaving);
     }

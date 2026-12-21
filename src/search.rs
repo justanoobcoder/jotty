@@ -180,9 +180,8 @@ pub struct Matches {
 
 impl Matches {
     /// Finds the matches of `query` in the rows of `screen` in view and the
-    /// line above them, the
-    /// search being at `current`. That one counts only where it still
-    /// matches: output may have changed its text.
+    /// line above them, the search being at `current`. That one counts only
+    /// where it still matches: output may have changed its text.
     #[must_use]
     pub fn in_view(screen: &Screen, query: &str, current: Option<(Point, Point)>) -> Matches {
         let mut all = Vec::new();

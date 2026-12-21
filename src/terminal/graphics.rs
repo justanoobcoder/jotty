@@ -533,6 +533,14 @@ pub struct RegionWindow {
     pub kept: Range<i64>,
 }
 
+impl RegionWindow {
+    /// Whether the columns (lines, for a horizontal region) `across` lie
+    /// within the rectangle's.
+    fn contains_across(&self, across: &Range<i64>) -> bool {
+        across.start >= self.across.start && across.end <= self.across.end
+    }
+}
+
 /// The images and placements of one screen buffer.
 pub struct Graphics {
     /// Oldest first, which is also by increasing uid.
@@ -1147,7 +1155,7 @@ impl Graphics {
             }
             let (along, across) = p.extent(window.horizontal, cell);
             if p.region != id {
-                let inside = across.start >= window.across.start && across.end <= window.across.end;
+                let inside = window.contains_across(&across);
                 let touches = along.end > window.along.start && along.start < window.along.end;
                 if p.region != 0 || !inside || !touches {
                     return true;
@@ -1188,8 +1196,7 @@ impl Graphics {
             let (along, across) = p.extent(window.horizontal, cell);
             along.start >= window.along.start
                 && along.end <= window.along.end
-                && across.start >= window.across.start
-                && across.end <= window.across.end
+                && window.contains_across(&across)
         });
         if self.placements.len() < before {
             self.drop_unreachable();
