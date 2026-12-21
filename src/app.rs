@@ -1735,9 +1735,8 @@ impl TermWindow {
                 &[]
             };
             let steps = FollowSteps::new(moves, scrolled_before, screen.grid().scrolled);
-            if let (Some(selection), Some(rows)) = (&mut self.selection, selected) {
-                let keep = same_buffer && selection.follow_output(screen, &rows, steps.clone());
-                self.live_rows = rows;
+            if let (Some(selection), Some(rows)) = (&mut self.selection, &selected) {
+                let keep = same_buffer && selection.follow_output(screen, rows, steps.clone());
                 if !keep {
                     self.selection = None;
                     self.selecting = false;
@@ -1805,6 +1804,10 @@ impl TermWindow {
                 }
             }
             self.request_redraw();
+        }
+        // The buffer is kept for the next read, whatever this one did.
+        if let Some(rows) = selected {
+            self.live_rows = rows;
         }
     }
 
