@@ -825,7 +825,7 @@ pub struct DetailedMouseEvent {
 fn write_signed(out: &mut String, value: i64) {
     // Writing into a `String` can't fail, here and below.
     if value < 0 {
-        let _ = write!(out, "{}:1", -value);
+        let _ = write!(out, "{}:1", value.unsigned_abs());
     } else {
         let _ = write!(out, "{value}");
     }
@@ -896,6 +896,19 @@ pub fn encode_detailed(event: &DetailedMouseEvent) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_signed_handles_extremes() {
+        let mut out = String::new();
+        write_signed(&mut out, i64::MIN);
+        assert_eq!(out, "9223372036854775808:1");
+        out.clear();
+        write_signed(&mut out, -5);
+        assert_eq!(out, "5:1");
+        out.clear();
+        write_signed(&mut out, 7);
+        assert_eq!(out, "7");
+    }
 
     #[test]
     fn legacy_keys_xterm_also_sends() {
