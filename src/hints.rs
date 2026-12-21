@@ -9,8 +9,9 @@ use regex::Regex;
 
 use crate::editor::Position;
 use crate::links::{self, Detector, LINK_REACH, Link};
-use crate::selection::{Point, Selection, Unit};
+use crate::selection::{self, LiveRows, Point, Selection, Unit};
 use crate::terminal::Screen;
+use crate::terminal::scroll_region::FollowSteps;
 use crate::text::LineText;
 
 /// The characters labels are made of by default, the easiest to type
@@ -411,19 +412,27 @@ impl Hints {
             .map(|h| (h, self.typed.len()))
     }
 
-    /// Follows output that scrolled `scrolled` rows into the history:
-    /// targets move with their text, and those whose text changed or left
-    /// the history are dropped. Returns whether any are left.
-    pub fn follow_output(&mut self, screen: &Screen, scrolled: isize) -> bool {
+    /// Follows the text over the `steps` output took it (rows scrolled into
+    /// the history, cells moved by regions): targets move with their text,
+    /// and those whose text changed, was cut by a region or left the
+    /// history are dropped. Returns whether any are left.
+    pub fn follow_output(&mut self, screen: &Screen, steps: FollowSteps<'_>) -> bool {
+        let follow = |start, end| {
+            selection::follow_span(screen, (start, end), &LiveRows::default(), steps.clone())
+        };
         self.hints.retain_mut(|h| {
             let t = &mut h.target;
-            t.start.line -= scrolled;
-            t.end.line -= scrolled;
+            let Some((start, end)) = follow(t.start, t.end) else {
+                return false;
+            };
+            (t.start, t.end) = (start, end);
             if let Some(link) = &mut t.link {
-                link.start.line -= scrolled;
-                link.end.line -= scrolled;
+                match follow(link.start, link.end) {
+                    Some((start, end)) => (link.start, link.end) = (start, end),
+                    None => return false,
+                }
             }
-            screen.row_at(t.start.line).is_some() && shown(screen, t.start, t.end) == t.shown
+            shown(screen, t.start, t.end) == t.shown
         });
         if self.chosen().is_none() {
             self.chosen = None;
@@ -733,17 +742,43 @@ mod tests {
         assert!(hints.type_char('a'));
         assert_eq!(hints.chosen().unwrap().text, "bbb2222");
         // A row scrolls into the history; the text moves up with it.
-        let before = t.screen().grid().scrolled;
-        t.feed(b"\r\nx\r\ny");
-        let scrolled = t.screen().grid().scrolled.wrapping_sub(before) as isize;
-        assert_eq!(scrolled, 1);
-        assert!(hints.follow_output(t.screen(), scrolled));
+        assert!(follow(&mut t, &mut hints, "\r\nx\r\ny"));
         assert_eq!(hints.chosen().unwrap().start, p(0, 0));
         // Rewriting a target's text drops it, and the pick with it.
-        t.feed(b"\x1b[2A\x1b[2K");
-        assert!(hints.follow_output(t.screen(), 0));
+        assert!(follow(&mut t, &mut hints, "\x1b[2A\x1b[2K"));
         assert_eq!(hints.visible().count(), 1);
         assert!(hints.chosen().is_none());
+    }
+
+    #[test]
+    fn hints_follow_the_cells_regions_move_and_drop_those_cut_by_one() {
+        let mut t = Terminal::new(20, 6, 100);
+        t.feed(b"\x1b[3;1Haaa1111\x1b[4;1Hbbb2222\x1b[5;1Hccc3333");
+        let d = Detector::try_new(&[], &[]).unwrap();
+        let targets = find(t.screen(), &d, &patterns(), |_| None, |_| false);
+        let mut hints = Hints::new(targets, DEFAULT_ALPHABET).unwrap();
+        assert_eq!(hints.visible().count(), 3);
+        // A region on rows 3 and 4 scrolls up a row: the first target goes
+        // out of it, the second moves with its text, the third stays.
+        assert!(follow(
+            &mut t,
+            &mut hints,
+            "\x1b]2254;a=d:i=1:y=3:h=2\x1b\\"
+        ));
+        assert!(follow(&mut t, &mut hints, "\x1b]2254;a=s:i=1:d=20\x1b\\"));
+        let mut lines: Vec<_> = hints.visible().map(|(h, _)| h.target.start.line).collect();
+        lines.sort_unstable();
+        assert_eq!(lines, [2, 4]);
+    }
+
+    /// Feeds `output` and follows `hints` over it.
+    fn follow(t: &mut Terminal, hints: &mut Hints, output: &str) -> bool {
+        let scrolled = t.screen().grid().scrolled;
+        t.feed(output.as_bytes());
+        let mut moves = Vec::new();
+        t.screen_mut().take_region_moves(&mut moves);
+        let steps = FollowSteps::new(&moves, scrolled, t.screen().grid().scrolled);
+        hints.follow_output(t.screen(), steps)
     }
 
     #[test]
@@ -765,7 +800,7 @@ mod tests {
         for (line, _) in &long {
             t.feed(format!("\x1b[{};1H\x1b[2K", line + 1).as_bytes());
         }
-        assert!(hints.follow_output(t.screen(), 0));
+        assert!(follow(&mut t, &mut hints, ""));
         assert_eq!(hints.visible().count(), 30 - long.len());
     }
 
@@ -777,6 +812,6 @@ mod tests {
         let targets = find(t.screen(), &d, &patterns(), |_| None, |_| false);
         let mut hints = Hints::new(targets, DEFAULT_ALPHABET).unwrap();
         t.feed(b"\x1b[2J");
-        assert!(!hints.follow_output(t.screen(), 0));
+        assert!(!follow(&mut t, &mut hints, ""));
     }
 }

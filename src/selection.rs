@@ -105,6 +105,27 @@ pub fn land(p: Point, mv: &RegionMove) -> Point {
     Point { line, col }
 }
 
+/// Follows the text from `start` to `end` over the `steps` output took it,
+/// given the `before` of its rows. Returns where it is now, or `None` when
+/// its text changed, was cut by a region's edge, or is gone.
+#[must_use]
+pub fn follow_span(
+    screen: &Screen,
+    (start, end): (Point, Point),
+    before: &LiveRows,
+    steps: FollowSteps<'_>,
+) -> Option<(Point, Point)> {
+    let mut span = Selection::span(start, end, Unit::Fixed);
+    if !span.follow_output(screen, before, steps) {
+        return None;
+    }
+    let (new_start, new_end) = span.range();
+    // Moving doesn't change the size of the text: a cut does.
+    let same_lines = new_end.line - new_start.line == end.line - start.line;
+    let same_width = start.line != end.line || new_end.col - new_start.col == end.col - start.col;
+    (same_lines && same_width).then_some((new_start, new_end))
+}
+
 /// First and last cell of the word under `at`, following soft-wrapped
 /// lines, or `None` on whitespace and `delimiters`.
 fn word_bounds(screen: &Screen, at: Point, delimiters: &str) -> Option<(Point, Point)> {

@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::selection::{self, Point};
+use crate::selection::{self, LiveRows, Point, Selection, Unit};
 use crate::terminal::Screen;
+use crate::terminal::scroll_region::FollowSteps;
 
 /// A marked name: the cells it covers and the file it was resolved to
 /// when it was marked.
@@ -85,43 +86,38 @@ impl FileMarks {
         self.marks.iter().map(|m| m.path.as_path())
     }
 
-    /// Fingerprints of the rows of the live screen that marks cover, to
-    /// tell after output which marks' text changed.
+    /// What to know of the text of each mark before output, to tell after
+    /// it which marks' text changed.
     #[must_use]
-    pub fn live_rows(&self, screen: &Screen) -> Vec<(isize, u64)> {
-        let last = screen.rows() as isize - 1;
-        let mut rows: Vec<(isize, u64)> = Vec::new();
-        for mark in &self.marks {
-            for line in mark.start.line.max(0)..=mark.end.line.min(last) {
-                // Marks are in order: a row shared by two is the last one.
-                if rows.last().is_some_and(|&(l, _)| l >= line) {
-                    continue;
-                }
-                if let Some(hash) = selection::row_hash(screen, line) {
-                    rows.push((line, hash));
-                }
-            }
-        }
-        rows
+    pub fn live_rows(&self, screen: &Screen) -> Vec<LiveRows> {
+        self.marks
+            .iter()
+            .map(|m| {
+                let mut live = LiveRows::default();
+                Selection::span(m.start, m.end, Unit::Fixed).live_rows(screen, &mut live);
+                live
+            })
+            .collect()
     }
 
     /// Updates the marks after output, given the `live_rows` from before it
-    /// and how many rows scrolled into the history meanwhile. Marks follow
-    /// their rows; a mark whose text changed or scrolled out of the history
-    /// is dropped.
-    pub fn follow_output(&mut self, screen: &Screen, before: &[(isize, u64)], scrolled: isize) {
-        let changed: Vec<isize> = before
-            .iter()
-            .filter(|&&(line, hash)| selection::row_hash(screen, line - scrolled) != Some(hash))
-            .map(|&(line, _)| line - scrolled)
-            .collect();
+    /// and the `steps` the text took (see [`selection::follow_span`]). Marks
+    /// follow their text; a mark whose text changed, was cut by a region or
+    /// scrolled out of the history is dropped.
+    pub fn follow_output(&mut self, screen: &Screen, before: &[LiveRows], steps: FollowSteps<'_>) {
+        // Marks come with their rows, in order.
+        let mut before = before.iter();
         self.marks.retain_mut(|mark| {
-            mark.start.line -= scrolled;
-            mark.end.line -= scrolled;
-            screen.row_at(mark.start.line).is_some()
-                && !changed
-                    .iter()
-                    .any(|&line| (mark.start.line..=mark.end.line).contains(&line))
+            let Some(rows) = before.next() else {
+                return false;
+            };
+            let Some((start, end)) =
+                selection::follow_span(screen, (mark.start, mark.end), rows, steps.clone())
+            else {
+                return false;
+            };
+            (mark.start, mark.end) = (start, end);
+            true
         });
     }
 }
@@ -204,8 +200,10 @@ mod tests {
             let before = marks.live_rows(t.screen());
             let scrolled_before = t.screen().grid().scrolled;
             t.feed(bytes);
-            let scrolled = t.screen().grid().scrolled.wrapping_sub(scrolled_before) as isize;
-            marks.follow_output(t.screen(), &before, scrolled);
+            let mut moves = Vec::new();
+            t.screen_mut().take_region_moves(&mut moves);
+            let steps = FollowSteps::new(&moves, scrolled_before, t.screen().grid().scrolled);
+            marks.follow_output(t.screen(), &before, steps);
         };
         // Two new lines scroll the first row into the history.
         scroll(&mut t, &mut marks, b"x\r\ny");
@@ -224,5 +222,39 @@ mod tests {
             marks.paths().collect::<Vec<_>>(),
             [Path::new("a"), Path::new("b")]
         );
+    }
+
+    #[test]
+    fn marks_follow_the_cells_regions_move() {
+        let mut t = Terminal::new(10, 6, 10);
+        t.feed(b"\x1b[2;1Ha.rs\x1b[3;1Hb.rs\x1b[4;1Hc.rs");
+        let mut marks = FileMarks::default();
+        marks.add(mark(p(1, 0), p(1, 3), "a"));
+        marks.add(mark(p(2, 0), p(2, 3), "b"));
+        marks.add(mark(p(3, 0), p(3, 3), "c"));
+        let feed = |t: &mut Terminal, marks: &mut FileMarks, bytes: &[u8]| {
+            let before = marks.live_rows(t.screen());
+            let scrolled = t.screen().grid().scrolled;
+            t.feed(bytes);
+            let mut moves = Vec::new();
+            t.screen_mut().take_region_moves(&mut moves);
+            let steps = FollowSteps::new(&moves, scrolled, t.screen().grid().scrolled);
+            marks.follow_output(t.screen(), &before, steps);
+        };
+        // A region on rows 3 and 4 scrolls up a row: the text of `b` goes
+        // out of its rectangle and is gone, `c` moves up with the rest.
+        feed(&mut t, &mut marks, b"\x1b]2254;a=d:i=1:y=3:h=2\x1b\\");
+        feed(&mut t, &mut marks, b"\x1b]2254;a=s:i=1:d=20\x1b\\");
+        assert_eq!(
+            marks.at(p(2, 0)).map(|m| m.path.clone()),
+            Some(PathBuf::from("c"))
+        );
+        assert_eq!(
+            marks.paths().collect::<Vec<_>>(),
+            [Path::new("a"), Path::new("c")]
+        );
+        // Rewriting the moved cells drops the mark.
+        feed(&mut t, &mut marks, b"\x1b[3;1Hzzzz");
+        assert_eq!(marks.paths().collect::<Vec<_>>(), [Path::new("a")]);
     }
 }

@@ -454,7 +454,7 @@ struct BeforeOutput {
     scrolled: u64,
     alt: bool,
     selected: Option<selection::LiveRows>,
-    marked: Vec<(isize, u64)>,
+    marked: Vec<selection::LiveRows>,
 }
 
 /// Something a window asks of the whole application, done after the event
@@ -1746,7 +1746,8 @@ impl TermWindow {
                 }
             }
             if same_buffer {
-                self.file_marks.follow_output(screen, &marked, delta);
+                self.file_marks
+                    .follow_output(screen, &marked, steps.clone());
             } else {
                 self.file_marks.clear();
             }
@@ -1760,11 +1761,11 @@ impl TermWindow {
                 }
             }
             if let Some(search) = &mut self.search {
-                search.follow_output(steps, screen);
+                search.follow_output(steps.clone(), screen);
             }
             // The selection shows the target hints picked, and goes with it.
             if let Some(hints) = &mut self.hints {
-                if !(same_buffer && hints.follow_output(screen, delta)) {
+                if !(same_buffer && hints.follow_output(screen, steps.clone())) {
                     self.hints = None;
                     self.selection = None;
                 } else if hints.chosen().is_none() {

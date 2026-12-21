@@ -78,7 +78,7 @@ again).
   before and after, since a region that uses the scrollback also moves what
   is in the history); `Screen::take_region_moves()` hands the log over, and
   `FollowSteps` interleaves it with the scrolls of the output for what
-  follows the text (selection, vi mode cursor, search). Selected cells all
+  follows the text (selection, vi mode cursor, search, hints, file marks). Selected cells all
   inside the rectangle move along and are cut at its edge; selected cells
   only partly inside drop the selection. The log is forgotten on a reset (RIS), a
   resize and a switch of screens; DECSTR removes the regions but keeps it,
