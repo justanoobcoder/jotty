@@ -523,6 +523,9 @@ pub struct Outcome {
     pub response: Option<String>,
     /// The columns and rows to move the cursor past an image placed at it.
     pub moved: Option<(u32, u32)>,
+    /// The command added a placement (the newest), perhaps in place of one
+    /// with the same id.
+    pub placed: bool,
     /// A transmission whose image must be decoded before the command can
     /// finish, and before anything after it is processed.
     pub decode: Option<Decode>,
@@ -1020,6 +1023,7 @@ impl Graphics {
         Outcome {
             response: reply(cmd, Ok(())),
             moved,
+            placed: true,
             decode: None,
         }
     }
@@ -1873,7 +1877,13 @@ mod tests {
         assert_eq!(out.moved, Some((3, 2)));
         // The same placement id replaces the placement.
         let out = run(&mut g, "a=p,i=5,p=7,C=1,q=1");
-        assert_eq!(out, Outcome::default());
+        assert_eq!(
+            out,
+            Outcome {
+                placed: true,
+                ..Outcome::default()
+            }
+        );
         assert_eq!(g.placements().len(), 1);
     }
 

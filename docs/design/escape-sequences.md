@@ -124,7 +124,8 @@ along with it), a feature query `a=q:e=...` the supported keys with
 non-default values, and `a=q:i=N` the state of a region
 (`a=q:i=N:P=position:r=offset:b=before:f=after`). Wide characters crossing the
 rectangle's side edges are erased when it scrolls. Images that lie in the
-region's columns and reach its rows move with it from when they are placed;
+region's columns and reach its rows move with it from when they are placed (and only then: a command that
+places nothing adopts nothing);
 they are deleted once past the kept rows, and when a region is removed or
 discards its rows, those that reach out of its rectangle are cut to it. A selection,
 the vi mode cursor and the search match move with the cells of a region: what goes out

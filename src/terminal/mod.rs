@@ -1999,7 +1999,9 @@ impl Screen {
         };
         let ctx = self.graphics_context();
         let outcome = self.graphics_mut().command(command, &ctx);
-        self.adopt_new_placement();
+        if outcome.placed {
+            self.adopt_new_placement();
+        }
         self.graphics_done(outcome);
     }
 
@@ -2009,7 +2011,9 @@ impl Screen {
     fn finish_decode(&mut self, decoded: graphics::Decoded) {
         let ctx = self.graphics_context();
         let outcome = self.graphics_mut().finish_decode(decoded, &ctx);
-        self.adopt_new_placement();
+        if outcome.placed {
+            self.adopt_new_placement();
+        }
         self.graphics_done(outcome);
     }
 

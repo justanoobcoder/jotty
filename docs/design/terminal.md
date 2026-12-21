@@ -66,18 +66,23 @@ again).
   regions that still fit the screen, without what they kept (a region that
   uses the scrollback must stay as wide as the screen), and a change of the
   cell size scales their offsets and positions; changes of the screen in use
-  remove all regions. Images placed in a region move with it, and the ones
-  that reach out of its rectangle are cut to it when it goes. Images on the
-  rows a region that uses the scrollback moves out at its bottom are kept
-  with the rows. Each move of cells is logged (`RegionMove`: lines and
+  remove all regions. Images placed in a region move with it (the command
+  that places an image adopts that placement, no other), and the ones that
+  reach out of its rectangle are cut to it when it goes. Images on the rows
+  a region that uses the scrollback moves out at its bottom are kept with
+  the rows: they lie at the lines of the screen rows below the region
+  without being shown, so text, margin scrolls and the delete commands
+  that go by position leave them alone (`Kept`), and they go with the
+  rows when the screen scrolls them into the history. Each move of cells is logged (`RegionMove`: lines and
   columns of the rectangle in screen lines, the distance, and `scrolled`
   before and after, since a region that uses the scrollback also moves what
   is in the history); `Screen::take_region_moves()` hands the log over, and
   `FollowSteps` interleaves it with the scrolls of the output for what
   follows the text (selection, vi mode cursor, search). Selected cells all
   inside the rectangle move along and are cut at its edge; selected cells
-  only partly inside drop the selection. The log is forgotten on a reset, a
-  resize and a switch of screens. With no region defined the hooks in
+  only partly inside drop the selection. The log is forgotten on a reset (RIS), a
+  resize and a switch of screens; DECSTR removes the regions but keeps it,
+  as the moves in it happened to text that is still there. With no region defined the hooks in
   scrolling and editing cost one check.
 
 Each `Row` also keeps the last OSC 133 mark set on it (prompt, command line

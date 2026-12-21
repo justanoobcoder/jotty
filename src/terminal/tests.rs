@@ -4722,6 +4722,23 @@ fn an_image_placed_in_a_region_moves_with_it_from_the_start() {
 }
 
 #[test]
+fn only_a_command_that_places_an_image_adopts_it_into_a_region() {
+    let mut t = Terminal::new(6, 6, 100);
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,i=9,p=4,f=24,s=1,v=1,c=1,r=1;AAAA\x1b\\");
+    osc2254(&mut t, "a=d:i=1:y=2:h=3");
+    // Transmitting or deleting places nothing: the old placement waits for
+    // the region's next scroll.
+    t.feed(b"\x1b_Ga=t,i=5,f=24,s=1,v=1;AAAA\x1b\\");
+    t.feed(b"\x1b_Ga=d,d=i,i=77\x1b\\");
+    assert_eq!(t.screen().graphics().placements()[0].region, 0);
+    // Placing again with the same id replaces it, and adopts the new one.
+    t.feed(b"\x1b[4;1H\x1b_Ga=p,i=9,p=4,c=1,r=1\x1b\\");
+    let placements = t.screen().graphics().placements();
+    assert_eq!(placements.len(), 1);
+    assert_eq!(placements[0].region, 1);
+}
+
+#[test]
 fn images_reaching_out_of_a_region_are_cut_to_it_when_it_goes() {
     // Below the rectangle (lines 1 to 3): the last row stays.
     let mut t = Terminal::new(6, 6, 100);
