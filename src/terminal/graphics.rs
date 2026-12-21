@@ -225,7 +225,7 @@ impl Placement {
         ) -> Option<(i64, u32, [u32; 2], u32)> {
             let (a, b) = (cut.start as f64 * unit, cut.end as f64 * unit);
             let (p, q) = (start.max(a), (start + size).min(b));
-            if q <= p {
+            if q <= p || source_size == 0 {
                 return None;
             }
             let scale = f64::from(source_size) / size;
@@ -964,13 +964,22 @@ impl Graphics {
             0 => available,
             n => n.min(available),
         };
+        let source = [x, y, clamp(sw, w - x), clamp(sh, h - y)];
+        // A source rectangle that starts at or past the image's edge is
+        // empty: there is nothing to show.
+        if source[2] == 0 || source[3] == 0 {
+            return Outcome {
+                response: reply(cmd, Ok(())),
+                ..Outcome::default()
+            };
+        }
         let placement = Placement {
             image: uid,
             id: cmd.placement,
             line: ctx.cursor.0,
             col: ctx.cursor.1,
             offset: cmd.cell_offset,
-            source: [x, y, clamp(sw, w - x), clamp(sh, h - y)],
+            source,
             cols: cmd.cols,
             rows: cmd.rows,
             z: cmd.z,
@@ -1959,6 +1968,37 @@ mod tests {
         let out = run(&mut g, "a=p,i=1,x=5,r=3");
         assert_eq!(out.moved, Some((4, 3)));
         assert_eq!(g.placements()[1].pixel_size(g.cell), (40.0, 60.0));
+    }
+
+    #[test]
+    fn an_empty_source_rect_places_nothing() {
+        let mut g = Graphics::default();
+        run(&mut g, "a=t,i=1,f=24,s=1,v=1;AAAA");
+        let out = run(&mut g, "a=p,i=1,x=1,c=2,r=3");
+        assert_eq!(out.moved, None);
+        assert!(g.placements().is_empty());
+        let out = run(&mut g, "a=p,i=1,y=5");
+        assert_eq!(out.moved, None);
+        assert!(g.placements().is_empty());
+    }
+
+    #[test]
+    fn cutting_an_empty_source_drops_the_placement() {
+        let mut p = Placement {
+            image: 1,
+            id: 0,
+            line: 0,
+            col: 0,
+            offset: (0, 0),
+            source: [1, 0, 0, 1],
+            cols: 2,
+            rows: 3,
+            z: 0,
+            is_virtual: false,
+            sixel: false,
+            region: 0,
+        };
+        assert!(!p.cut(0..2, 0..2, (10, 20)));
     }
 
     #[test]
