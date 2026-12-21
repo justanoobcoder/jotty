@@ -3904,6 +3904,44 @@ fn a_scrolled_back_view_keeps_its_lines_when_a_region_pulls_rows_from_the_histor
 }
 
 #[test]
+fn a_pixel_scroll_hidden_at_the_top_of_the_history_does_not_come_back() {
+    // The history is full: output pushes the view to its top.
+    let mut t = Terminal::new(6, 4, 2);
+    t.feed(b"o1\r\no2\r\no3\r\no4\r\no5\r\no6");
+    t.screen_mut().scroll_pixels(30, 20);
+    assert_eq!(
+        (t.screen().display_offset(), t.screen().scroll_px()),
+        (1, 10)
+    );
+    t.feed(b"\r\nx");
+    assert_eq!(t.screen().display_offset(), 2);
+    assert_eq!(t.screen().scroll_px, 0);
+
+    // The same when a region pulls a row back that ends the view's range.
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"o1\r\no2\r\no3\r\no4\r\no5\r\no6");
+    osc2254(&mut t, "a=d:i=1:h=3:k=2");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    // At the top of three rows of history, with 10 pixels stored.
+    t.screen_mut().scroll_display(3);
+    t.screen_mut().scroll_px = 10;
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    assert_eq!(t.screen().display_offset(), 2);
+    assert_eq!(t.screen().scroll_px, 0);
+}
+
+#[test]
+fn a_cell_size_change_drops_the_pixel_scroll() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"o1\r\no2\r\no3\r\no4\r\no5\r\no6");
+    t.screen_mut().set_cell_size(10, 20);
+    t.screen_mut().scroll_pixels(30, 20);
+    assert_eq!(t.screen().scroll_px(), 10);
+    t.screen_mut().set_cell_size(10, 40);
+    assert_eq!(t.screen().scroll_px(), 0);
+}
+
+#[test]
 fn private_regions_keep_their_rows_out_of_the_scrollback() {
     let mut t = lettered(6, 4);
     osc2254(&mut t, "a=d:i=1:p=1:k=2");

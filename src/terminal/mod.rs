@@ -1191,6 +1191,16 @@ impl Screen {
         }
     }
 
+    /// Keeps the view within the primary screen's history. At its top the
+    /// pixel offset is dropped, as it would come back when the history grows.
+    fn clamp_view(&mut self) {
+        let max = self.primary.history.len();
+        if self.display_offset >= max {
+            self.display_offset = max;
+            self.scroll_px = 0;
+        }
+    }
+
     /// Whether the view is scrolled back from the live screen, by rows or
     /// by pixels.
     #[must_use]
@@ -1903,6 +1913,8 @@ impl Screen {
         if size != self.cell_size {
             // The offsets of the regions are in pixels.
             self.remove_scroll_regions();
+            // The pixel scroll of the view is in rows of the old height.
+            self.scroll_px = 0;
         }
         self.cell_size = size;
         for graphics in &mut self.graphics {
@@ -2306,8 +2318,8 @@ impl Screen {
         self.move_prompt_end(top, bottom, -(n.min(bottom + 1 - top) as isize));
         if keep && scrolled_view {
             // Keep the scrolled-back view still while output arrives.
-            let max = self.primary.history.len();
-            self.display_offset = (self.display_offset + scrolled).min(max);
+            self.display_offset += scrolled;
+            self.clamp_view();
         } else if keep {
             self.scroll_px = 0;
         }

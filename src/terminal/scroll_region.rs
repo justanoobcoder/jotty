@@ -875,8 +875,7 @@ impl Screen {
                     self.move_prompt_end(0, bottom, 1);
                     // The view keeps its lines: the history is a row shorter.
                     self.display_offset = self.display_offset.saturating_sub(1);
-                    let history = self.primary.history.len();
-                    self.display_offset = self.display_offset.min(history);
+                    self.clamp_view();
                     continue;
                 }
                 region.pulled = 0;
