@@ -3499,8 +3499,12 @@ impl Perform for Screen {
             ([], 'Z') => self.back_tab(arg(0, 1)),
             ([] | [b'?'], 'J') => {
                 let (row, col) = (self.cursor.row, self.cursor.col);
-                if matches!(raw(0), 2 | 3 | 22) && !self.scroll_regions.is_empty() {
-                    self.scroll_regions_moved(0..=self.rows - 1, None);
+                if !self.scroll_regions.is_empty() {
+                    match raw(0) {
+                        2 | 22 => self.scroll_regions_moved(0..=self.rows - 1, None),
+                        3 => self.scroll_regions_history_cleared(),
+                        _ => {}
+                    }
                 }
                 match raw(0) {
                     0 => {

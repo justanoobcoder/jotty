@@ -111,8 +111,9 @@ drawn unshifted, when the rows of the screen move under it (line feeds at the
 bottom, SU, SD, IL, DL), except for a region at the top that uses the
 scrollback: when rows go into the history it advances as if it had scrolled
 by that many rows, and only the rows after it are dropped. They are also
-discarded when the screen is erased (ED 2, 3, 22 or DECALN)
-and, for horizontal regions, by ICH, DCH and insert mode. All regions are
+discarded when the screen is erased (ED 2, 22 or DECALN), by clearing the
+scrollback (ED 3) for the regions that use it, and, for horizontal regions,
+by ICH, DCH and insert mode. All regions are
 removed by RIS and DECSTR, by switching between the main and alternate
 screens, by a resize and by a font size change. Commands that are malformed
 are ignored entirely and nothing is answered except queries: a plain query

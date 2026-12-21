@@ -674,6 +674,16 @@ impl Screen {
         }
     }
 
+    /// The scrollback is cleared (ED 3): regions that use it discard what
+    /// they kept, the others don't depend on it.
+    pub(super) fn scroll_regions_history_cleared(&mut self) {
+        for index in (0..self.scroll_regions.len()).rev() {
+            if self.scroll_regions[index].scrollback {
+                self.discard_scroll_region(index);
+            }
+        }
+    }
+
     /// Characters are inserted or deleted in `row`: horizontal regions in
     /// it discard what they kept.
     pub(super) fn scroll_regions_edited(&mut self, row: usize) {

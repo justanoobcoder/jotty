@@ -3824,7 +3824,7 @@ fn absolute_scrolling_rounds_by_direction_and_restores_the_offset() {
     let mut t = lettered(6, 6);
     osc2254(&mut t, "a=d:i=1:y=2:h=4");
     osc2254(&mut t, "a=s:i=1:d=7");
-    t.feed(b"\x1b[3J");
+    t.feed(b"\x1b[2J");
     assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=0:b=0:f=0");
     osc2254(&mut t, "a=s:i=1:P=7");
     assert_eq!(region_state(&mut t, 1), "i=1:P=7:r=13:b=0:f=0");
@@ -3980,6 +3980,17 @@ fn clearing_the_scrollback_forgets_the_rows_a_region_could_take_back() {
     assert_eq!(region_state(&mut t, 1), "i=1:P=20:r=0:b=0:f=0");
 }
 
+#[test]
+fn clearing_the_scrollback_keeps_what_regions_not_using_it_kept() {
+    // Private: the rows stay out of the scrollback, so nothing depends on it.
+    let mut t = lettered(6, 4);
+    osc2254(&mut t, "a=d:i=1:p=1:k=2");
+    osc2254(&mut t, "a=s:i=1:d=25");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=25:r=15:b=2:f=0");
+    t.feed(b"\x1b[3J");
+    assert_eq!(region_state(&mut t, 1), "i=1:P=25:r=15:b=2:f=0");
+}
+
 /// A terminal with a region over rows 2 to 5 that was scrolled by a row.
 fn scrolled_region() -> Terminal {
     let mut t = lettered(6, 6);
@@ -3999,7 +4010,6 @@ fn rows_moving_under_a_region_discard_what_it_kept() {
         ("IL", b"\x1b[3;1H\x1b[L"),
         ("DL", b"\x1b[3;1H\x1b[M"),
         ("ED 2", b"\x1b[2J"),
-        ("ED 3", b"\x1b[3J"),
         ("ED 22", b"\x1b[22J"),
         ("DECALN", b"\x1b#8"),
     ] {
@@ -4018,6 +4028,7 @@ fn unrelated_changes_keep_what_a_region_kept() {
         ("DCH", b"\x1b[3;1H\x1b[P"),
         ("IRM", b"\x1b[3;1H\x1b[4hx\x1b[4l"),
         ("ED 0", b"\x1b[6;1H\x1b[J"),
+        ("ED 3", b"\x1b[3J"),
         ("EL", b"\x1b[3;1H\x1b[2K"),
     ] {
         let mut t = scrolled_region();
