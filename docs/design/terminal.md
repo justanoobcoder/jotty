@@ -62,9 +62,15 @@ again).
   the renderer to draw, with `Screen::scroll_regions()` and
   `Screen::scroll_region_edge()`. Operations that move rows under a region
   discard what it kept (a region at the top that uses the scrollback instead
-  advances by the rows that went into the history), and changes of the screen size, the screen in use and
-  the cell size remove all regions. With no region defined the hooks in
-  scrolling and editing cost one check.
+  advances by the rows that went into the history). A resize keeps the
+  regions that still fit the screen, without what they kept (a region that
+  uses the scrollback must stay as wide as the screen), and a change of the
+  cell size scales their offsets and positions; changes of the screen in use
+  remove all regions. Images placed in a region move with it, and the ones
+  that reach out of its rectangle are cut to it when it goes. Images on the
+  rows a region that uses the scrollback moves out at its bottom are kept
+  with the rows. With no region defined the hooks in scrolling and editing
+  cost one check.
 
 Each `Row` also keeps the last OSC 133 mark set on it (prompt, command line
 or output start), which moves into the history with the row and is cleared

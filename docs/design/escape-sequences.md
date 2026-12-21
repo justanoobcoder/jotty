@@ -114,20 +114,23 @@ by that many rows, and only the rows after it are dropped. They are also
 discarded when the screen is erased (ED 2, 22 or DECALN), by clearing the
 scrollback (ED 3) for the regions that use it, and, for horizontal regions,
 by ICH, DCH and insert mode. All regions are
-removed by RIS and DECSTR, by switching between the main and alternate
-screens, by a resize and by a font size change. Commands that are malformed
+removed by RIS and DECSTR and by switching between the main and alternate
+screens. A resize keeps the regions that still fit the screen, without
+what they kept (a region that uses the scrollback must stay as wide as the
+screen), and a change of the cell size scales their offsets and positions. Commands that are malformed
 are ignored entirely and nothing is answered except queries: a plain query
 `a=q` gets `a=q:n=4` (before the reply to a device attributes request sent
 along with it), a feature query `a=q:e=...` the supported keys with
 non-default values, and `a=q:i=N` the state of a region
 (`a=q:i=N:P=position:r=offset:b=before:f=after`). Wide characters crossing the
 rectangle's side edges are erased when it scrolls. Images that lie in the
-region's columns and reach its rows move with it; they are deleted once past
-the kept rows, and when a region is removed or discards its rows, those that
-reach out of its rectangle are deleted rather than cut. A selection is
+region's columns and reach its rows move with it from when they are placed;
+they are deleted once past the kept rows, and when a region is removed or
+discards its rows, those that reach out of its rectangle are cut to it. A selection is
 cleared when a region moves cells, instead of moving with them. Images of
 regions that use the scrollback move with the rows as they do for SU, not
-with the region.
+with the region; those on the rows it moves out at its bottom are kept
+with the rows, up to its capacity, and come back with them.
 
 **Clipboard.** OSC 52 reads (`OSC 52 ; c ; ?`) are always refused, since
 any program, or a file shown with `cat`, could read the clipboard. With

@@ -36,7 +36,7 @@ quads once per frame, drawn with OpenGL ES or on the CPU.
 | `color.rs` | `Rgb`, the color type the config, the terminal and the renderers share | no |
 | `config.rs` | TOML config with defaults, validation and clamping; merges the overrides over the config file | no |
 | `settings/` | `jotty config`: the overrides file, the TUI (ratatui), the key schema it edits, and the TOML → Nix export | no |
-| `terminal/` | VT emulation: grid, scrollback, escape sequences, kitty and sixel graphics | no |
+| `terminal/` | VT emulation: grid, scrollback, escape sequences, kitty and sixel graphics, smooth scroll regions (`scroll_region.rs`) | no |
 | `pty.rs` | Opens the pseudo-terminal, spawns the child, does non-blocking I/O | no |
 | `pty_reader.rs` | Reads the PTY on a thread of its own and queues the output for the window, waking its event loop | no |
 | `terminfo.rs` | Picks `$TERM`: jotty's own entry when installed, else `xterm-256color` | no |

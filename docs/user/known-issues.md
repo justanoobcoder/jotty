@@ -77,14 +77,10 @@ nothing surprises you.
 - Smooth scrolling regions (OSC 2254, kitty's smooth scrolling protocol)
   are supported, but the specification is still under review in kitty and
   may change. A selection is cleared when a region moves cells under it,
-  instead of moving along. Images that reach out of a region's rectangle
-  when it is removed or drops its kept rows are deleted rather than cut,
-  images of a region that uses the scrollback follow the rows as when
-  scrolling the screen, rows taken back from the scrollback by a region
-  lose their images, and an image only moves with a region from its
-  first scroll after it was placed.
-- Smooth scrolling regions are removed, without telling the program, when
-  the window is resized or the font size or the scale changes.
+  instead of moving along. Images of a region that uses the scrollback
+  follow the rows as when scrolling the screen.
+- A window resize drops what smooth scrolling regions kept, and removes
+  those that no longer fit, without telling the program.
 - While the view is scrolled back, smooth scrolling regions are shown
   without their smooth offset (cells and images), until the view returns to
   the bottom.
