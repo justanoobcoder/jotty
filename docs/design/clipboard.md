@@ -22,7 +22,9 @@ still holds the same text. On rows a smooth scrolling region may move cells
 in, it also records each cell's character, follows each through the
 region's moves (a cell moved out of the rectangle is dropped) and compares
 it with the cell where it went, as a row's fingerprint can't tell moved
-cells from changed ones.
+cells from changed ones. Rows that a region reached only with the output
+(it was defined in the same read) have no cells recorded, so the selection
+over them is dropped. The buffers are kept between reads.
 
 **Pasting.** Newlines (`\n` and `\r\n`) become `\r`, as typing Enter
 sends. Pasted text is wrapped in bracketed-paste markers when the
