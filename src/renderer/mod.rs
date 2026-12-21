@@ -1348,7 +1348,7 @@ pub fn build(
                 front,
                 &mut images,
                 true,
-                0..screen.cols(),
+                first..first + width,
             );
             shift_quads(&mut back.vertices, b0, r.clip, r.d, false);
             shift_quads(&mut front.vertices, f0, r.clip, r.d, false);
