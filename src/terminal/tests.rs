@@ -4625,6 +4625,28 @@ fn images_kept_after_a_scrollback_region_go_when_the_screen_scrolls_into_the_his
 }
 
 #[test]
+fn an_image_a_scrollback_region_kept_leaves_it_when_the_screen_scrolls_it_into_the_history() {
+    let mut t = Terminal::new(6, 4, 100);
+    t.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+    osc2254(&mut t, "a=d:i=1:h=3:k=1");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    t.feed(b"\x1b[3;1H\x1b_Ga=T,f=24,s=1,v=1,c=1,r=1,C=1;AAAA\x1b\\");
+    // The image is kept after the region, and comes back into it.
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    osc2254(&mut t, "a=s:i=1:d=20");
+    assert_eq!(t.screen().graphics().placements()[0].region, 1);
+    // Line feeds scroll it into the history, where it moves with the rows.
+    t.feed(b"\x1b[4;1H\n\n\n");
+    let top = t.screen().grid().scrolled as i64;
+    let p = t.screen().graphics().placements()[0];
+    assert!(p.line < top);
+    assert_eq!(p.region, 0);
+    // Discarding what the region kept leaves it alone.
+    osc2254(&mut t, "a=r:i=1");
+    assert_eq!(t.screen().graphics().placements().len(), 1);
+}
+
+#[test]
 fn an_image_placed_in_a_region_moves_with_it_from_the_start() {
     let mut t = Terminal::new(6, 6, 100);
     osc2254(&mut t, "a=d:i=1:y=2:h=3");

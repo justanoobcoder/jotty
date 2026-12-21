@@ -902,6 +902,22 @@ impl Screen {
         }
     }
 
+    /// After the screen scrolled rows into the history: the images of
+    /// regions that use the scrollback that went into it move with the rows
+    /// alone.
+    pub(super) fn settle_scrollback_regions(&mut self) {
+        if self.graphics().placements().is_empty() {
+            return;
+        }
+        for index in 0..self.scroll_regions.len() {
+            if self.scroll_regions[index].scrollback {
+                let region = self.scroll_regions.remove(index);
+                self.settle_scrollback_images(&region);
+                self.scroll_regions.insert(index, region);
+            }
+        }
+    }
+
     /// The scrollback is cleared (ED 3): regions that use it discard what
     /// they kept, the others don't depend on it.
     pub(super) fn scroll_regions_history_cleared(&mut self) {

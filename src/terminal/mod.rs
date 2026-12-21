@@ -2321,6 +2321,7 @@ impl Screen {
             graphics.shift(line + bottom as i64 + 1, scrolled as i64);
             let first = self.primary.scrolled as i64 - self.primary.history.len() as i64;
             graphics.clear(i64::MIN, first);
+            self.settle_scrollback_regions();
         } else {
             let n = n.min(bottom + 1 - top) as i64;
             self.graphics_mut()
