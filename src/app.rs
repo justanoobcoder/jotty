@@ -100,7 +100,7 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
 use crate::config::{Config, OutputClick, RendererKind, StartupMode};
 use crate::drop;
 use crate::editor::{self, Position, TempFile};
-use crate::file_marks::{FileMark, FileMarks};
+use crate::file_marks::{FileMark, FileMarks, MarkRows};
 use crate::font::{self, Fonts};
 use crate::glide::Glide;
 use crate::hints::{self, Hints, Patterns};
@@ -452,7 +452,7 @@ struct BeforeOutput {
     scrolled: u64,
     alt: bool,
     selected: Option<selection::LiveRows>,
-    marked: Vec<selection::LiveRows>,
+    marked: MarkRows,
 }
 
 /// Something a window asks of the whole application, done after the event
@@ -604,6 +604,8 @@ struct TermWindow {
     /// The buffers of the selected rows' fingerprints, kept to reuse their
     /// room between reads.
     live_rows: selection::LiveRows,
+    /// The same for the file marks.
+    mark_rows: MarkRows,
 
     /// Window size in logical pixels and the scale factor, which is
     /// fractional with wp-fractional-scale.
@@ -1095,6 +1097,7 @@ impl TermWindow {
             pty_writer: None,
             region_moves: Vec::new(),
             live_rows: selection::LiveRows::default(),
+            mark_rows: MarkRows::default(),
             size,
             scale: 1.0,
             viewport,
@@ -1632,6 +1635,8 @@ impl TermWindow {
     /// What output may move, from before it came.
     fn before_output(&mut self) -> BeforeOutput {
         let screen = self.term.screen();
+        let mut marked = std::mem::take(&mut self.mark_rows);
+        self.file_marks.live_rows(screen, &mut marked);
         BeforeOutput {
             scrolled: screen.grid().scrolled,
             alt: screen.is_alt_screen(),
@@ -1640,7 +1645,7 @@ impl TermWindow {
                 s.live_rows(screen, &mut rows);
                 rows
             }),
-            marked: self.file_marks.live_rows(screen),
+            marked,
         }
     }
 
@@ -1805,10 +1810,11 @@ impl TermWindow {
             }
             self.request_redraw();
         }
-        // The buffer is kept for the next read, whatever this one did.
+        // The buffers are kept for the next read, whatever this one did.
         if let Some(rows) = selected {
             self.live_rows = rows;
         }
+        self.mark_rows = marked;
     }
 
     /// Sends input to the child, queueing what the pty cannot take yet.

@@ -2,9 +2,10 @@
 //! to drag them out together. Points are screen lines, as for the
 //! selection: marks follow their text as output scrolls it.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::selection::{self, LiveRows, Point, Selection, Unit};
+use crate::selection::{self, LiveRows, Point};
 use crate::terminal::Screen;
 use crate::terminal::scroll_region::FollowSteps;
 
@@ -86,40 +87,52 @@ impl FileMarks {
         self.marks.iter().map(|m| m.path.as_path())
     }
 
-    /// What to know of the text of each mark before output, to tell after
-    /// it which marks' text changed.
-    #[must_use]
-    pub fn live_rows(&self, screen: &Screen) -> Vec<LiveRows> {
-        self.marks
-            .iter()
-            .map(|m| {
-                let mut live = LiveRows::default();
-                Selection::span(m.start, m.end, Unit::Fixed).live_rows(screen, &mut live);
-                live
-            })
-            .collect()
+    /// What to know of the text of the marks before output, to tell after
+    /// it which marks' text changed, written to `rows` (whose buffers are
+    /// reused).
+    pub fn live_rows(&self, screen: &Screen, rows: &mut MarkRows) {
+        rows.live.clear();
+        rows.spans.clear();
+        // The marks are in order, so a row they share is taken once.
+        for mark in &self.marks {
+            let span = rows.live.push_span(screen, mark.start, mark.end);
+            rows.spans.push(span);
+        }
     }
 
     /// Updates the marks after output, given the `live_rows` from before it
-    /// and the `steps` the text took (see [`selection::follow_span`]). Marks
-    /// follow their text; a mark whose text changed, was cut by a region or
-    /// scrolled out of the history is dropped.
-    pub fn follow_output(&mut self, screen: &Screen, before: &[LiveRows], steps: FollowSteps<'_>) {
+    /// and the `steps` the text took (see [`selection::follow_span_in`]).
+    /// Marks follow their text; a mark whose text changed, was cut by a
+    /// region or scrolled out of the history is dropped.
+    pub fn follow_output(&mut self, screen: &Screen, before: &MarkRows, steps: FollowSteps<'_>) {
         // Marks come with their rows, in order.
-        let mut before = before.iter();
+        let mut spans = before.spans.iter();
         self.marks.retain_mut(|mark| {
-            let Some(rows) = before.next() else {
+            let Some(span) = spans.next() else {
                 return false;
             };
-            let Some((start, end)) =
-                selection::follow_span(screen, (mark.start, mark.end), rows, steps.clone())
-            else {
+            let Some((start, end)) = selection::follow_span_in(
+                screen,
+                (mark.start, mark.end),
+                &before.live,
+                span.clone(),
+                steps.clone(),
+            ) else {
                 return false;
             };
             (mark.start, mark.end) = (start, end);
             true
         });
     }
+}
+
+/// What to know of the text of the marks before output, see
+/// [`FileMarks::live_rows`]: the rows of all of them, and which are each
+/// mark's.
+#[derive(Debug, Default)]
+pub struct MarkRows {
+    live: LiveRows,
+    spans: Vec<Range<usize>>,
 }
 
 #[cfg(test)]
@@ -197,7 +210,8 @@ mod tests {
         marks.add(mark(p(0, 5), p(0, 8), "b"));
         marks.add(mark(p(1, 0), p(1, 3), "c"));
         let scroll = |t: &mut Terminal, marks: &mut FileMarks, bytes: &[u8]| {
-            let before = marks.live_rows(t.screen());
+            let mut before = MarkRows::default();
+            marks.live_rows(t.screen(), &mut before);
             let scrolled_before = t.screen().grid().scrolled;
             t.feed(bytes);
             let mut moves = Vec::new();
@@ -233,7 +247,8 @@ mod tests {
         marks.add(mark(p(2, 0), p(2, 3), "b"));
         marks.add(mark(p(3, 0), p(3, 3), "c"));
         let feed = |t: &mut Terminal, marks: &mut FileMarks, bytes: &[u8]| {
-            let before = marks.live_rows(t.screen());
+            let mut before = MarkRows::default();
+            marks.live_rows(t.screen(), &mut before);
             let scrolled = t.screen().grid().scrolled;
             t.feed(bytes);
             let mut moves = Vec::new();
@@ -256,5 +271,27 @@ mod tests {
         // Rewriting the moved cells drops the mark.
         feed(&mut t, &mut marks, b"\x1b[3;1Hzzzz");
         assert_eq!(marks.paths().collect::<Vec<_>>(), [Path::new("a")]);
+    }
+
+    #[test]
+    fn marks_sharing_a_row_take_it_once_and_follow_it_together() {
+        let mut t = Terminal::new(10, 3, 10);
+        t.feed(b"a.rs b.rs\r\nc.rs");
+        let mut marks = FileMarks::default();
+        marks.add(mark(p(0, 0), p(0, 3), "a"));
+        marks.add(mark(p(0, 5), p(0, 8), "b"));
+        marks.add(mark(p(1, 0), p(1, 3), "c"));
+        let mut before = MarkRows::default();
+        marks.live_rows(t.screen(), &mut before);
+        // Two rows for three marks, the first two of which have the first.
+        assert_eq!(before.spans, vec![0..1, 0..1, 1..2]);
+        // Changing the shared row drops both of its marks, not the other.
+        t.feed(b"\x1b[1;1Hzzzz");
+        let steps = FollowSteps::new(&[], 0, 0);
+        marks.follow_output(t.screen(), &before, steps);
+        assert_eq!(marks.paths().collect::<Vec<_>>(), [Path::new("c")]);
+        // The buffers are reused for what comes next.
+        marks.live_rows(t.screen(), &mut before);
+        assert_eq!(before.spans, vec![0..1]);
     }
 }

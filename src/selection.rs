@@ -45,6 +45,45 @@ pub struct LiveRows {
     chars: Vec<char>,
 }
 
+impl LiveRows {
+    /// Forgets every row, keeping the room.
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.chars.clear();
+    }
+
+    /// Adds the rows from `start` to `end` that are on the screen or in the
+    /// history, as [`Selection::live_rows`] does for what it selects, except
+    /// those already there: spans added one after another, each starting
+    /// no earlier than the one before, share their rows. Returns which of
+    /// the rows are the span's, for [`Selection::follow_output_in`].
+    pub fn push_span(&mut self, screen: &Screen, start: Point, end: Point) -> Range<usize> {
+        let regions = screen.scroll_regions();
+        let lo = start.line.max(0);
+        let mut from = lo;
+        if let Some(last) = self.rows.last() {
+            from = from.max(last.line + 1);
+        }
+        let lines = from..=end.line.min(screen.rows() as isize - 1);
+        for line in lines {
+            let Some(hash) = row_hash(screen, line) else {
+                continue;
+            };
+            let mut cells = None;
+            if regions.iter().any(|r| r.reaches(line))
+                && let Some(row) = screen.row_at(line)
+            {
+                let first = self.chars.len();
+                self.chars.extend(row.cells().iter().map(|c| c.c));
+                cells = Some(first..self.chars.len());
+            }
+            self.rows.push(LiveRow { line, hash, cells });
+        }
+        // The rows it shares with the span before come first.
+        self.rows.partition_point(|r| r.line < lo)..self.rows.len()
+    }
+}
+
 /// A selected row before output.
 #[derive(Debug, Clone)]
 struct LiveRow {
@@ -111,12 +150,25 @@ pub fn land(p: Point, mv: &RegionMove) -> Point {
 #[must_use]
 pub fn follow_span(
     screen: &Screen,
-    (start, end): (Point, Point),
+    span: (Point, Point),
     before: &LiveRows,
     steps: FollowSteps<'_>,
 ) -> Option<(Point, Point)> {
+    follow_span_in(screen, span, before, 0..before.rows.len(), steps)
+}
+
+/// Like [`follow_span`], with only the `rows` of `before` the span's (see
+/// [`LiveRows::push_span`]).
+#[must_use]
+pub fn follow_span_in(
+    screen: &Screen,
+    (start, end): (Point, Point),
+    before: &LiveRows,
+    rows: Range<usize>,
+    steps: FollowSteps<'_>,
+) -> Option<(Point, Point)> {
     let mut span = Selection::span(start, end, Unit::Fixed);
-    if !span.follow_output(screen, before, steps) {
+    if !span.follow_output_in(screen, before, rows, steps) {
         return None;
     }
     let (new_start, new_end) = span.range();
@@ -332,25 +384,9 @@ impl Selection {
     /// characters of the row's cells, as moved cells are told apart by where
     /// they went.
     pub fn live_rows(&self, screen: &Screen, live: &mut LiveRows) {
-        live.rows.clear();
-        live.chars.clear();
+        live.clear();
         let (start, end) = self.range();
-        let lines = start.line.max(0)..=end.line.min(screen.rows() as isize - 1);
-        let regions = screen.scroll_regions();
-        for line in lines {
-            let Some(hash) = row_hash(screen, line) else {
-                continue;
-            };
-            let mut cells = None;
-            if regions.iter().any(|r| r.reaches(line))
-                && let Some(row) = screen.row_at(line)
-            {
-                let first = live.chars.len();
-                live.chars.extend(row.cells().iter().map(|c| c.c));
-                cells = Some(first..live.chars.len());
-            }
-            live.rows.push(LiveRow { line, hash, cells });
-        }
+        live.push_span(screen, start, end);
     }
 
     /// Updates the selection after output, given the `live_rows` from
@@ -366,6 +402,18 @@ impl Selection {
         before: &LiveRows,
         steps: FollowSteps<'_>,
     ) -> bool {
+        self.follow_output_in(screen, before, 0..before.rows.len(), steps)
+    }
+
+    /// Like [`Selection::follow_output`], with only the `rows` of `before`
+    /// the selection's (see [`LiveRows::push_span`]).
+    pub fn follow_output_in(
+        &mut self,
+        screen: &Screen,
+        before: &LiveRows,
+        rows: Range<usize>,
+        steps: FollowSteps<'_>,
+    ) -> bool {
         for step in steps.clone() {
             match step {
                 Follow::Scroll(lines) => self.scroll(lines),
@@ -379,7 +427,10 @@ impl Selection {
         if screen.row_at(self.range().0.line).is_none() {
             return false;
         }
-        before.rows.iter().all(|row| {
+        let Some(rows) = before.rows.get(rows) else {
+            return false;
+        };
+        rows.iter().all(|row| {
             let mut line = row.line;
             let mut moved = false;
             for step in steps.clone() {
