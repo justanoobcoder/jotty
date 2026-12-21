@@ -69,11 +69,14 @@ again).
   remove all regions. Images placed in a region move with it (the command
   that places an image adopts that placement, no other), and the ones that
   reach out of its rectangle are cut to it when it goes. Images on the rows
-  a region that uses the scrollback moves out at its bottom are kept with
-  the rows: they lie at the lines of the screen rows below the region
-  without being shown, so text, margin scrolls and the delete commands
-  that go by position leave them alone (`Kept`), and they go with the
-  rows when the screen scrolls them, even in part, into the history. Each move of cells is logged (`RegionMove`: lines and
+  a region moves out of its rectangle are kept with the rows (those of a
+  region that uses the scrollback only at its bottom): an image of a region
+  that lies entirely outside its rectangle is not shown, but lies at the
+  lines (columns) next to it, so text, margin scrolls and the delete
+  commands that go by position leave it alone (`Kept`). One that reaches
+  into the rectangle is shown, and treated as any image. Images kept after a
+  region that uses the scrollback go with the rows when the screen scrolls
+  them, even in part, into the history. Each move of cells is logged (`RegionMove`: lines and
   columns of the rectangle in screen lines, the distance, and `scrolled`
   before and after, since a region that uses the scrollback also moves what
   is in the history); `Screen::take_region_moves()` hands the log over, and

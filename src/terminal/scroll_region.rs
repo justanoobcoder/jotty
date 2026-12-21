@@ -810,15 +810,17 @@ impl Screen {
         }
     }
 
-    /// Where the images that the regions using the scrollback keep after
-    /// them begin.
+    /// Where the rectangles of the regions are, to tell the images they
+    /// keep on their sides.
     pub(super) fn kept_images(&self) -> KeptSet {
-        let line = self.top_line();
         let mut kept = KeptSet::default();
-        for r in self.scroll_regions.iter().filter(|r| r.scrollback) {
+        for r in &self.scroll_regions {
+            let window = self.region_window(r);
             kept.push(Kept {
                 region: r.id,
-                line: line + (r.rect.row + r.rect.rows) as i64,
+                horizontal: window.horizontal,
+                start: window.along.start,
+                end: window.along.end,
             });
         }
         kept

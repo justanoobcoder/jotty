@@ -298,7 +298,7 @@ fn cut_sixels(
     let mut kept = Vec::with_capacity(placements.len() + 3);
     let mut cut = false;
     for p in placements.drain(..) {
-        if !overlaps_sixel(&p, lines, columns, cell) || is_kept(&p, out_of_sight) {
+        if !overlaps_sixel(&p, lines, columns, cell) || is_kept(&p, out_of_sight, cell) {
             kept.push(p);
             continue;
         }
@@ -496,17 +496,21 @@ pub struct Context {
     pub kept: KeptSet,
 }
 
-/// The line below the rectangle of a scroll region that uses the
-/// scrollback: the placements moving with it that are there are the images
-/// of rows it keeps after it, which are not on the screen. They live at
-/// the lines of the screen rows below the region, so what happens to those
-/// rows leaves them alone.
+/// The rectangle of a scroll region along its scroll direction: the
+/// placements moving with it that lie entirely outside it are the images of
+/// the lines (columns) it keeps on its sides, which are not shown. They
+/// live at the lines and columns next to the region, so what happens there
+/// leaves them alone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Kept {
     /// The id of the region.
     pub region: u32,
-    /// The first line below its rectangle.
-    pub line: i64,
+    /// Whether the region scrolls along the columns.
+    pub horizontal: bool,
+    /// The first line (column) of its rectangle.
+    pub start: i64,
+    /// The first line (column) after its rectangle.
+    pub end: i64,
 }
 
 /// The [`Kept`] of every region, without allocating: there are at most
@@ -533,12 +537,17 @@ impl KeptSet {
     }
 }
 
-/// Whether `p` is an image that a scroll region keeps out of sight.
-fn is_kept(p: &Placement, kept: &[Kept]) -> bool {
+/// Whether `p` is an image that a scroll region keeps out of sight, with
+/// cells of `cell` pixels.
+fn is_kept(p: &Placement, kept: &[Kept], cell: (u32, u32)) -> bool {
     p.region != 0
-        && kept
-            .iter()
-            .any(|k| k.region == p.region && p.line >= k.line)
+        && kept.iter().any(|k| {
+            if k.region != p.region {
+                return false;
+            }
+            let (along, _) = p.extent(k.horizontal, cell);
+            along.end <= k.start || along.start >= k.end
+        })
 }
 
 /// What the screen must do after a command.
@@ -1123,7 +1132,7 @@ impl Graphics {
                 end = end.max(p.lines(cell).end);
                 start = start.min(p.line);
             }
-            if overlaps_sixel(p, &lines, &columns, cell) && !is_kept(p, kept) {
+            if overlaps_sixel(p, &lines, &columns, cell) && !is_kept(p, kept, cell) {
                 hit = true;
                 break;
             }
@@ -1190,7 +1199,7 @@ impl Graphics {
                 .map_or(0, |i| images[i].id)
         };
         // Images kept out of sight are not at the positions they have.
-        let shown = |p: &Placement| !p.is_virtual && !is_kept(p, ctx.kept.as_slice());
+        let shown = |p: &Placement| !p.is_virtual && !is_kept(p, ctx.kept.as_slice(), cell);
         let hit = |p: &Placement| match which {
             b'a' => {
                 shown(p) && p.lines(cell).start < screen.end && p.lines(cell).end > screen.start
@@ -1261,7 +1270,7 @@ impl Graphics {
         }
         let before = self.placements.len();
         self.placements.retain_mut(|p| {
-            if p.is_virtual || !(top..=bottom).contains(&p.line) || is_kept(p, kept) {
+            if p.is_virtual || !(top..=bottom).contains(&p.line) || is_kept(p, kept, cell) {
                 return true;
             }
             p.line -= n;
@@ -1834,7 +1843,7 @@ mod tests {
         for region in 1..=MAX_REGIONS as u32 + 2 {
             set.push(Kept {
                 region,
-                line: i64::from(region),
+                ..Kept::default()
             });
         }
         let regions: Vec<u32> = set.as_slice().iter().map(|k| k.region).collect();

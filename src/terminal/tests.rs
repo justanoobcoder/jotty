@@ -4712,6 +4712,52 @@ fn deleting_images_by_position_leaves_those_a_region_kept() {
     }
 }
 
+/// A 6×6 screen with a region on rows 2 to 4 that keeps a row on each
+/// side, and `image` placed in its last row and kept after it, at the
+/// screen's fifth row, by scrolling the region down.
+fn terminal_with_an_image_kept_after_a_region(image: &[u8]) -> Terminal {
+    let mut t = Terminal::new(6, 6, 100);
+    t.screen_mut().set_cell_size(10, 20);
+    osc2254(&mut t, "a=d:i=1:y=2:h=3:k=1");
+    t.feed(b"\x1b[4;1H");
+    t.feed(image);
+    osc2254(&mut t, "a=s:i=1:d=-20");
+    let top = t.screen().grid().scrolled as i64;
+    let p = t.screen().graphics().placements()[0];
+    assert_eq!((p.line - top, p.region), (4, 1));
+    t
+}
+
+#[test]
+fn text_on_the_rows_next_to_a_region_leaves_the_sixel_images_it_kept() {
+    let mut t = terminal_with_an_image_kept_after_a_region(SIXEL);
+    let before = placement_rows(&t);
+    t.feed(b"\x1b[5;1Hxx\x1b[6;1Hxx");
+    assert_eq!(placement_rows(&t), before);
+}
+
+#[test]
+fn scrolling_the_rows_next_to_a_region_leaves_the_images_it_kept() {
+    let mut t = terminal_with_an_image_kept_after_a_region(ONE);
+    let before = placement_rows(&t);
+    // A margin scroll over rows 5 and 6.
+    t.feed(b"\x1b[5;6r\x1b[6;1H\n\n");
+    assert_eq!(placement_rows(&t), before);
+    t.feed(b"\x1b[5;1H\x1b[M\x1b[L");
+    assert_eq!(placement_rows(&t), before);
+}
+
+#[test]
+fn deleting_images_by_position_leaves_those_kept_next_to_a_region() {
+    let mut t = terminal_with_an_image_kept_after_a_region(ONE);
+    let before = placement_rows(&t);
+    for delete in ["d=p,x=1,y=5", "d=c", "d=y,y=5", "d=x,x=1", "d=a"] {
+        t.feed(b"\x1b[5;1H");
+        t.feed(format!("\x1b_Ga=d,{delete}\x1b\\").as_bytes());
+        assert_eq!(placement_rows(&t), before, "{delete}");
+    }
+}
+
 #[test]
 fn an_image_placed_in_a_region_moves_with_it_from_the_start() {
     let mut t = Terminal::new(6, 6, 100);
