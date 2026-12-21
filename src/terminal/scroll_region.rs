@@ -220,6 +220,15 @@ impl ScrollRegion {
         self.orientation
     }
 
+    /// Whether the region may move cells on screen line `line`: the lines
+    /// of its rectangle, and for a region that uses the scrollback, all
+    /// those above its bottom.
+    #[must_use]
+    pub fn reaches(&self, line: isize) -> bool {
+        let bottom = (self.rect.row + self.rect.rows) as isize;
+        line < bottom && (self.scrollback || line >= self.rect.row as isize)
+    }
+
     /// How far the cells are drawn from their place, in pixels: down (right)
     /// when positive, up (left) when negative. Less than a cell.
     #[must_use]

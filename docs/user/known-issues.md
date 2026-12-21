@@ -77,8 +77,7 @@ nothing surprises you.
 - Smooth scrolling regions (OSC 2254, kitty's smooth scrolling protocol)
   are supported, but the specification is still under review in kitty and
   may change. Images of a region that uses the scrollback follow the rows
-  as when scrolling the screen. A selection on rows a region moved cells in
-  is not cleared when a program changes the text there.
+  as when scrolling the screen.
 - A window resize drops what smooth scrolling regions kept, and removes
   those that no longer fit, without telling the program.
 - With `TERM=xterm-256color` (when jotty's terminfo entry isn't installed,

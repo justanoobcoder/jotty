@@ -188,7 +188,7 @@ impl Search {
         if let Some((start, end)) = self.found {
             let mut found = Selection::span(start, end, Unit::Fixed);
             self.found = found
-                .follow_output(screen, &[], steps)
+                .follow_output(screen, &selection::LiveRows::default(), steps)
                 .then(|| found.range());
         }
     }
@@ -453,7 +453,7 @@ fn until_phase(epoch: Instant) -> Duration {
 struct BeforeOutput {
     scrolled: u64,
     alt: bool,
-    selected: Option<Vec<(isize, u64)>>,
+    selected: Option<selection::LiveRows>,
     marked: Vec<(isize, u64)>,
 }
 

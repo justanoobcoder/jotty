@@ -18,7 +18,11 @@ turned `terminal.osc52` off meanwhile.
 fingerprint of each selected row on the live screen and the grid's count
 of rows scrolled off the top. Afterwards it moves the selection up by the
 number of rows that scrolled, and keeps it only if every fingerprinted row
-still holds the same text.
+still holds the same text. On rows a smooth scrolling region may move cells
+in, it also records each cell's character, follows each through the
+region's moves (a cell moved out of the rectangle is dropped) and compares
+it with the cell where it went, as a row's fingerprint can't tell moved
+cells from changed ones.
 
 **Pasting.** Newlines (`\n` and `\r\n`) become `\r`, as typing Enter
 sends. Pasted text is wrapped in bracketed-paste markers when the
