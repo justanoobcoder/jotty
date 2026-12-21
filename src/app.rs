@@ -3603,14 +3603,6 @@ impl TermWindow {
             }
         };
         self.send_detailed(shared, kind, Some(pos));
-        // Leaving waited for the release of the last button.
-        if matches!(action, MouseAction::Release(_))
-            && self.held_buttons.is_empty()
-            && !self.pointer_inside
-        {
-            self.detail.inside = false;
-            self.send_detailed(shared, DetailedKind::Leave, None);
-        }
     }
 
     /// Sends a scroll in the detailed encoding: wheel clicks as they come,

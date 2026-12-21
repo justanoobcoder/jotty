@@ -91,8 +91,8 @@ With kitty's detailed mouse mode (DECSET 5523) on and tracking at 1000,
 sec:usec;... M`. The window keeps the serial, the buttons held, the click
 count (the press before it within `DOUBLE_CLICK_MS` and half a cell
 height), whether the program was told the pointer is inside (entering goes
-before the first event, leaving waits for the last release), and the
-scroll state. A wheel reports its clicks in 1/120 units. A touchpad
+before the first event; on leaving with buttons held, their releases are
+synthesized and then the leave is sent), and the scroll state. A wheel reports its clicks in 1/120 units. A touchpad
 reports whole pixels, keeping the fraction for later, with the phase from
 the gesture's start and stop.
 
