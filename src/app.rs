@@ -4395,7 +4395,7 @@ impl TermWindow {
         let logical = |px: u32| (f64::from(px) / self.scale) as i32;
         let rect = (
             logical(pad + col as u32 * cell.width),
-            logical(pad + row as u32 * cell.height),
+            logical(pad + self.scroll_px() + row as u32 * cell.height),
             logical(cell.width).max(1),
             logical(cell.height).max(1),
         );
