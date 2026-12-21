@@ -906,13 +906,9 @@ fn shift_quads(
     inside_only: bool,
 ) {
     const QUAD: usize = 6 * VERTEX_FLOATS;
-    // The vertices on a quad's top edge (0, 1 and 3), its bottom edge, left
-    // edge (0, 2 and 5) and right edge.
-    const TOP: [usize; 3] = [0, 1, 3];
-    const BOTTOM: [usize; 3] = [2, 4, 5];
-    const LEFT: [usize; 3] = [0, 2, 5];
-    const RIGHT: [usize; 3] = [1, 3, 4];
-    let [left, top, right, bottom] = clip;
+    // The side of the quad each of its 6 vertices is on, as in
+    // [`Batch::quad`]: (0 left, 1 right; 0 top, 1 bottom).
+    const CORNERS: [(usize, usize); 6] = [(0, 0), (1, 0), (0, 1), (1, 0), (1, 1), (0, 1)];
     let mut kept = from;
     for start in (from..vertices.len()).step_by(QUAD) {
         let at = |i: usize, field: usize| start + i * VERTEX_FLOATS + field;
@@ -923,32 +919,23 @@ fn shift_quads(
             kept += QUAD;
             continue;
         }
-        let (x0, x1, y0, y1) = (x0 + dx, x1 + dx, y0 + dy, y1 + dy);
-        let (u0, u1) = (vertices[at(0, 2)], vertices[at(4, 2)]);
-        let (v0, v1) = (vertices[at(0, 3)], vertices[at(4, 3)]);
-        let (cut_x0, cut_x1) = (x0.max(left), x1.min(right));
-        let (cut_y0, cut_y1) = (y0.max(top), y1.min(bottom));
-        if cut_x0 >= cut_x1 || cut_y0 >= cut_y1 {
+        let uv = [
+            vertices[at(0, 2)],
+            vertices[at(0, 3)],
+            vertices[at(4, 2)],
+            vertices[at(4, 3)],
+        ];
+        let Some(([x, y, w, h], [u0, v0, u1, v1])) =
+            cut_rect([x0, y0, x1 - x0, y1 - y0], uv, clip, (dx, dy))
+        else {
             continue;
-        }
-        let u = |x: f32| u0 + (x - x0) / (x1 - x0) * (u1 - u0);
-        let v = |y: f32| v0 + (y - y0) / (y1 - y0) * (v1 - v0);
-        // The texture coordinates only change where the quad is cut.
-        for (edge, x, cut) in [(LEFT, cut_x0, cut_x0 != x0), (RIGHT, cut_x1, cut_x1 != x1)] {
-            for i in edge {
-                vertices[at(i, 0)] = x;
-                if cut {
-                    vertices[at(i, 2)] = u(x);
-                }
-            }
-        }
-        for (edge, y, cut) in [(TOP, cut_y0, cut_y0 != y0), (BOTTOM, cut_y1, cut_y1 != y1)] {
-            for i in edge {
-                vertices[at(i, 1)] = y;
-                if cut {
-                    vertices[at(i, 3)] = v(y);
-                }
-            }
+        };
+        let (xs, ys, us, vs) = ([x, x + w], [y, y + h], [u0, u1], [v0, v1]);
+        for (i, (sx, sy)) in CORNERS.into_iter().enumerate() {
+            vertices[at(i, 0)] = xs[sx];
+            vertices[at(i, 1)] = ys[sy];
+            vertices[at(i, 2)] = us[sx];
+            vertices[at(i, 3)] = vs[sy];
         }
         vertices.copy_within(start..start + QUAD, kept);
         kept += QUAD;
